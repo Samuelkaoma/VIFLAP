@@ -149,9 +149,15 @@ export function formatPosterior(probability: number): string {
   return `${(probability * 100).toExponential(1)}%`;
 }
 
-/** Format prior odds as "1 in N", the form investigators reason in. */
+/**
+ * Format prior odds as "1 in N", the form investigators reason in.
+ *
+ * "1 in N" is a probability, so N is 1 + 1/odds, not 1/odds. Odds of 1 : 2
+ * are one chance in three; printing "1 in 2" doubled the stated prior next to
+ * text that correctly said 1 : 2.
+ */
 export function formatPriorOdds(logOdds: number): string {
   const odds = Math.exp(logOdds);
   if (odds >= 1) return `${odds.toPrecision(3)} : 1`;
-  return `1 in ${Math.round(1 / odds).toLocaleString()}`;
+  return `1 in ${Math.round(1 + 1 / odds).toLocaleString()}`;
 }
