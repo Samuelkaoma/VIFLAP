@@ -21,8 +21,10 @@ them.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from viflap.application.comparison import CompareIncidents
 from viflap.application.ingestion import IngestIncident
@@ -39,7 +41,14 @@ from viflap.interfaces.api.dependencies import (
     HeaderPrincipalResolver,
 )
 
-__all__ = ["build_container", "build_demonstration_container"]
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+
+__all__ = ["build_container", "build_demonstration_app", "build_demonstration_container"]
+
+#: Where the demonstration writes its audit chain unless VIFLAP_AUDIT_LOG says
+#: otherwise. The container image sets it to a path on the mounted volume.
+DEFAULT_DEMONSTRATION_AUDIT_LOG = "data/audit/demonstration.jsonl"
 
 
 def build_container(
@@ -132,3 +141,18 @@ def build_demonstration_container(audit_path: Path | str) -> ApplicationContaine
 
     fusion = _UnfittedFusion(LinearLogisticFusion())
     return build_container(comparators, fusion, audit_path, extractors={})
+
+
+def build_demonstration_app() -> FastAPI:
+    """The demonstration as an ASGI application, for ``uvicorn --factory``.
+
+    uvicorn calls a factory with no arguments and serves what it returns, so
+    this takes the audit path from ``VIFLAP_AUDIT_LOG`` and wraps the
+    container in the API. Pointing uvicorn at
+    :func:`build_demonstration_container` directly cannot work: it needs an
+    audit path and returns a container, not an application.
+    """
+    from viflap.interfaces.api.app import create_app
+
+    audit_path = os.environ.get("VIFLAP_AUDIT_LOG", DEFAULT_DEMONSTRATION_AUDIT_LOG)
+    return create_app(build_demonstration_container(audit_path))

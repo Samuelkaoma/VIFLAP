@@ -284,7 +284,7 @@ Start the API — note it is an application *factory*, so nothing is constructed
 import time:
 
 ```bash
-uvicorn --factory viflap.interfaces.bootstrap:build_demonstration_container
+uvicorn --factory viflap.interfaces.bootstrap:build_demonstration_app
 ```
 
 The demonstration container has **untrained** calibrators, so every comparison it
