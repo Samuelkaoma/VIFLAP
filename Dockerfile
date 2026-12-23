@@ -36,31 +36,37 @@ RUN useradd --create-home --shell /usr/sbin/nologin --uid 10001 viflap
 
 WORKDIR /app
 COPY --from=build /wheels /wheels
-RUN python -m pip install --no-cache-dir /wheels/*.whl "uvicorn[standard]>=0.27" \
+# The ``api`` extra, because the web framework is optional for the library. Without
+# it the image built and then failed on its first import.
+RUN python -m pip install --no-cache-dir "$(ls /wheels/*.whl)[api]" \
  && rm -rf /wheels
 
 # The audit log and model artefacts live on a mounted volume, not in the image.
 # An audit log inside a container filesystem is destroyed by a redeploy, which
 # is indistinguishable from an audit log destroyed deliberately.
-RUN mkdir -p /var/lib/viflap/audit /var/lib/viflap/models \
- && chown -R viflap:viflap /var/lib/viflap
-VOLUME ["/var/lib/viflap"]
+#
+# The record of where the audit log ends has a volume of its own. Entries cut from
+# the end can only be noticed by comparing the log with something kept elsewhere,
+# so whoever can edit the log should not be able to edit this.
+RUN mkdir -p /var/lib/viflap/audit /var/lib/viflap/models /var/lib/viflap-head \
+ && chown -R viflap:viflap /var/lib/viflap /var/lib/viflap-head
+VOLUME ["/var/lib/viflap", "/var/lib/viflap-head"]
 
 USER viflap
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     VIFLAP_AUDIT_LOG=/var/lib/viflap/audit/audit.jsonl \
+    VIFLAP_AUDIT_HEAD=/var/lib/viflap-head/audit.head \
     VIFLAP_MODEL_DIR=/var/lib/viflap/models
 
 EXPOSE 8000
 
-# Health includes the audit chain's integrity, so an orchestrator restarting an
-# unhealthy container is also reacting to a broken chain.
+# Whether the process answers, and nothing else. A broken audit chain is reported
+# by /health and needs a person: restarting the container cannot mend it.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD python -c "import urllib.request,json,sys; \
-b=json.load(urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=4)); \
-sys.exit(0 if b.get('status')=='ok' and b.get('audit_chain_intact') else 1)"
+  CMD python -c "import urllib.request; \
+urllib.request.urlopen('http://127.0.0.1:8000/ping', timeout=4)"
 
 CMD ["uvicorn", "--factory", \
      "viflap.interfaces.bootstrap:build_demonstration_app", \

@@ -1,8 +1,8 @@
 # Development composition.
 #
-# Not a deployment topology. A real deployment needs an authenticating reverse
-# proxy in front of the API — the service performs no authentication of its own —
-# and audit log storage the operating agency cannot write to, which is a custody
+# Not a deployment topology. It runs the demonstration, whose sign-in needs no
+# password. A real deployment needs a sign-in service that signs identities, and
+# audit log storage the operating agency cannot write to, which is a custody
 # arrangement rather than a container.
 
 services:
@@ -17,8 +17,10 @@ services:
       - "127.0.0.1:8000:8000"
     volumes:
       - viflap-data:/var/lib/viflap
+      - viflap-head:/var/lib/viflap-head
     environment:
       VIFLAP_AUDIT_LOG: /var/lib/viflap/audit/audit.jsonl
+      VIFLAP_AUDIT_HEAD: /var/lib/viflap-head/audit.head
     read_only: true
     tmpfs:
       - /tmp
@@ -38,11 +40,16 @@ services:
       - ./frontend:/app
       - /app/node_modules
     environment:
-      VITE_VIFLAP_API: http://127.0.0.1:8000
+      # The browser talks only to the page's own address, and the development
+      # server passes API requests on to this one.
+      VIFLAP_API_TARGET: http://api:8000
     depends_on:
-      - api
+      api:
+        condition: service_healthy
 
 volumes:
   # Named volume, so the audit log survives a container rebuild. An audit log
   # destroyed by a redeploy is indistinguishable from one destroyed on purpose.
   viflap-data:
+  # Apart from the log, so that cutting the log's end leaves this to contradict it.
+  viflap-head:
