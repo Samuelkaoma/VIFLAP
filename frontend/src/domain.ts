@@ -210,6 +210,13 @@ export function roleName(role: string): string {
   return ROLES[role] ?? role.replace(/_/g, ' ');
 }
 
+/** Service text as a sentence. It is written without a capital or a full stop. */
+export function sentence(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1) + (/[.!?]$/.test(trimmed) ? '' : '.');
+}
+
 export function plural(count: number, one: string, many = `${one}s`): string {
   return `${count.toLocaleString('en-GB')} ${count === 1 ? one : many}`;
 }

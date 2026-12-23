@@ -3,6 +3,7 @@
 import React from 'react';
 
 import type { ApiRefusal } from '../api/request';
+import { sentence } from '../domain';
 import { assertPermitted } from '../safety/language';
 import { StreamBreakdown } from './StreamBreakdown';
 
@@ -15,16 +16,28 @@ function headline(refusal: ApiRefusal): string {
   return 'Check what you entered';
 }
 
-function sentence(text: string): string {
-  const trimmed = text.trim();
-  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1) + (/[.!?]$/.test(trimmed) ? '' : '.');
-}
+/**
+ * The service's words are written for whoever calls it, and name headers and
+ * internals. Where a person at this screen needs different words, they are here.
+ */
+const PLAIN: Record<string, { message?: string; remedy: string }> = {
+  CaseBindingViolation: {
+    remedy: 'Enter the reference of a complaint that has been filed. Every request is recorded under one.',
+  },
+  NoContributingStreamError: {
+    message: 'The system had no evidence it could use for this pair.',
+    remedy:
+      'It gives no number, because a neutral number would look like a finding. The reasons are below.',
+  },
+};
 
 export const RefusalNotice: React.FC<{ refusal: ApiRefusal; onRetry?: () => void }> = ({
   refusal,
   onRetry,
 }) => {
-  const { message, remedy, streams, context } = refusal.detail;
+  const { streams, context, error_type } = refusal.detail;
+  const message = PLAIN[error_type]?.message ?? refusal.detail.message;
+  const remedy = PLAIN[error_type]?.remedy ?? refusal.detail.remedy;
   const named = context?.value ?? context?.incident;
   return (
     <div

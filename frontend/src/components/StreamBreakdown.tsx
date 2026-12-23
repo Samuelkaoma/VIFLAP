@@ -66,7 +66,9 @@ const Absent: React.FC<{ stream: StreamContribution; detailed: boolean }> = ({
   detailed,
 }) => {
   const absence = absenceOf(stream.absence_reason);
-  const detail = detailed && stream.absence_detail ? stream.absence_detail : absence.explanation;
+  // A missing model is the same fact for every pair, so the general words do.
+  const own = detailed && stream.absence_reason !== 'model_unavailable';
+  const detail = (own && stream.absence_detail) || absence.explanation;
   return (
     <li className="stream stream--absent">
       <span className="stream__name">{streamName(stream.stream)}</span>

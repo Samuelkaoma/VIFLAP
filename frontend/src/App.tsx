@@ -111,7 +111,10 @@ export const App: React.FC = () => {
                   key={item.id}
                   type="button"
                   aria-current={screen === item.id ? 'page' : undefined}
-                  onClick={() => setScreen(item.id)}
+                  onClick={() => {
+                    setScreen(item.id);
+                    window.scrollTo(0, 0);
+                  }}
                 >
                   {item.label}
                 </button>

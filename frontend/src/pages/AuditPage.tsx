@@ -1,12 +1,12 @@
 /** The record of what was asked, by whom, and whether that record is whole. */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { ServiceClient } from '../api/service';
 import type { AuditEntry, AuditVerification } from '../api/types';
 import { Field } from '../components/fields';
 import { RefusalNotice, Waiting } from '../components/Notice';
-import { actionName, formatTime, plural } from '../domain';
+import { actionName, formatTime, plural, sentence } from '../domain';
 import { useRequest } from '../useRequest';
 
 const PAGE = 50;
@@ -59,7 +59,7 @@ export function describeEntry(entry: AuditEntry): string {
   }
   if (entry.action === 'refused_request') {
     const claimed = p.claimed_id ? ` Claimed to be “${p.claimed_id}”.` : '';
-    return `${p.message ?? ''}${claimed}`;
+    return `${sentence(p.message ?? '')}${claimed}`;
   }
   if (entry.action === 'read_audit') {
     return p.actor_id || p.case_reference
@@ -74,6 +74,7 @@ function outcomeOf(entry: AuditEntry): { text: string; bad: boolean } {
   if (entry.outcome.includes('NoContributingStreamError')) {
     return { text: 'No usable evidence', bad: false };
   }
+  if (entry.outcome.startsWith('refused')) return { text: 'Refused', bad: true };
   return { text: entry.outcome.replace(/^(\w)/, (c) => c.toUpperCase()), bad: true };
 }
 
@@ -107,8 +108,14 @@ export const AuditPage: React.FC<Props> = ({ token, onSignedOut }) => {
   );
 
   // Reading the trail is itself recorded, so it is read once on arrival and
-  // then only when asked. It never refreshes on a timer.
-  useEffect(() => load({ actorId: '', caseReference: '' }), [load]);
+  // then only when asked. It never refreshes on a timer, and the guard keeps
+  // React's development double-mount from writing a second entry.
+  const arrived = useRef(false);
+  useEffect(() => {
+    if (arrived.current) return;
+    arrived.current = true;
+    load({ actorId: '', caseReference: '' });
+  }, [load]);
 
   const shown =
     first.state.phase === 'done' ? [...first.state.value.entries, ...older.entries] : [];
