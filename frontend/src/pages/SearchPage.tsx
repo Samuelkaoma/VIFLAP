@@ -109,8 +109,7 @@ export const SearchPage: React.FC<QueryPageProps> = ({
         )}
         {state.phase === 'stopped' && (
           <p className="placeholder" role="status">
-            You stopped waiting. The service may still finish the search, and it is
-            recorded either way.
+            You stopped waiting. The search may still finish and be recorded.
           </p>
         )}
         {state.phase === 'refused' && (

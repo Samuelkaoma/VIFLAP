@@ -185,6 +185,7 @@ const ACTIONS: Record<string, string> = {
   compare_incidents: 'Compared two incidents',
   ingest_incident: 'Enrolled an incident',
   refused_request: 'Asked, and was refused',
+  unreadable_entry: 'Cannot be read',
   read_audit: 'Read the audit trail',
   verify_audit: 'Checked the audit trail',
   demonstration_sign_in: 'Signed in',

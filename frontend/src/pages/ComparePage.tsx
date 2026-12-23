@@ -106,7 +106,7 @@ export const ComparePage: React.FC<QueryPageProps> = ({
         {state.phase === 'waiting' && <Waiting label="Comparing" onStop={stop} />}
         {state.phase === 'stopped' && (
           <p className="placeholder" role="status">
-            You stopped waiting. The comparison is recorded either way.
+            You stopped waiting. The comparison may still finish and be recorded.
           </p>
         )}
         {state.phase === 'refused' && (

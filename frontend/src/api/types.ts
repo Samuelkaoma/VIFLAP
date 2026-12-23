@@ -98,9 +98,10 @@ export interface HealthStatus {
   mode: string;
   /** What this deployment is, in words. Shown on every screen when present. */
   notice: string;
-  enrolled_incidents: number;
+  /** Null unless signed in, like the number of audit entries. */
+  enrolled_incidents: number | null;
   audit_chain_intact: boolean;
-  audit_entries: number;
+  audit_entries: number | null;
   audit_checked_at: string;
   case_reference_format: string;
 }

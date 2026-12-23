@@ -265,7 +265,12 @@ describe('checking the trail', () => {
 
   it('says where a damaged trail breaks', () => {
     const value = { ...base, is_intact: false, end_checked: true, first_broken_index: 2 };
-    expect(text(<VerificationResult value={value} />)).toContain('entry 3');
+    const shown = text(<VerificationResult value={value} />);
+    expect(shown).toContain('entry 3');
+    // Anyone who can write the file can rebuild every entry before a break.
+    expect(shown).not.toContain('relied on');
+    expect(shown).toContain('consistent with each other');
+    expect(shown).toContain('cannot show');
   });
 });
 

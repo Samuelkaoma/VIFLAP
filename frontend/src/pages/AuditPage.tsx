@@ -23,13 +23,17 @@ export const VerificationResult: React.FC<{ value: AuditVerification }> = ({ val
         'The trail has been damaged',
         value.first_broken_index === null
           ? value.detail
-          : `The first problem is at entry ${value.first_broken_index + 1}: ${value.detail}. Entries before it can still be relied on.`,
+          : `The first problem is at entry ${value.first_broken_index + 1}: ${value.detail}. ${
+              value.first_broken_index > 0
+                ? 'Entries before this point are consistent with each other, but this check cannot show they are original.'
+                : 'This check supports nothing in the trail.'
+            }`,
       ]
     : value.end_checked
       ? [
           'good',
           'The trail is whole',
-          `All ${plural(value.n_entries, 'entry', 'entries')} follow from the first, and the last one is where the separate record says it should be.`,
+          `All ${plural(value.n_entries, 'entry', 'entries')} follow from the first, and the last one is where the separate record says it should be. That means little if one person can change both.`,
         ]
       : [
           'declined',
@@ -59,7 +63,11 @@ export function describeEntry(entry: AuditEntry): string {
   }
   if (entry.action === 'refused_request') {
     const claimed = p.claimed_id ? ` Claimed to be “${p.claimed_id}”.` : '';
-    return `${sentence(p.message ?? '')}${claimed}`;
+    const asked = [p.probe, p.incident_a, p.incident_b].filter(Boolean).join(', ');
+    return `${sentence(p.message ?? '')}${asked ? ` Asked for ${asked}.` : ''}${claimed}`;
+  }
+  if (entry.action === 'unreadable_entry') {
+    return 'This line of the log is damaged. It is shown whatever you filter by.';
   }
   if (entry.action === 'read_audit') {
     return p.actor_id || p.case_reference
@@ -71,6 +79,7 @@ export function describeEntry(entry: AuditEntry): string {
 
 function outcomeOf(entry: AuditEntry): { text: string; bad: boolean } {
   if (entry.outcome === 'ok') return { text: 'Done', bad: false };
+  if (entry.action === 'unreadable_entry') return { text: 'Unreadable', bad: true };
   if (entry.outcome.includes('NoContributingStreamError')) {
     return { text: 'No usable evidence', bad: false };
   }
@@ -214,6 +223,12 @@ export const AuditPage: React.FC<Props> = ({ token, onSignedOut }) => {
                     {entry.case_reference && (
                       <span className="trail__detail">
                         Case <span className="id">{entry.case_reference}</span>
+                      </span>
+                    )}
+                    {!entry.case_reference && entry.parameters.claimed_case && (
+                      <span className="trail__detail">
+                        Case claimed, not confirmed:{' '}
+                        <span className="id">{entry.parameters.claimed_case}</span>
                       </span>
                     )}
                   </td>
