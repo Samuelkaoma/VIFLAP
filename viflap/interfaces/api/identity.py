@@ -26,7 +26,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
-from viflap.domain.errors import AuthorityViolation, IdentityNotVerified
+from viflap.domain.errors import AuthorityViolation, IdentityNotVerified, ViflapError
 from viflap.domain.governance import AnalystRole, Principal
 
 __all__ = [
@@ -122,10 +122,19 @@ class SignedIdentityResolver:
         if not isinstance(subject, str) or not isinstance(names, list):
             raise IdentityNotVerified("this identity names no person or no roles")
         try:
+            return self._principal(subject.strip(), names)
+        except ViflapError as exc:
+            # The signature holds, so the name is known. Only the roles are refused.
+            exc.verified_actor = subject.strip()
+            raise
+
+    @staticmethod
+    def _principal(subject: str, names: list[Any]) -> Principal:
+        try:
             roles = frozenset(AnalystRole(name) for name in names)
         except ValueError as exc:
             raise IdentityNotVerified("this identity carries an unknown role") from exc
-        return Principal(identifier=subject.strip(), roles=roles)
+        return Principal(identifier=subject, roles=roles)
 
     def _verified_claims(self, token: str) -> dict[str, Any]:
         """The token's contents, read only once its signature has been checked."""

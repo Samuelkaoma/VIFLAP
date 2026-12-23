@@ -159,6 +159,10 @@ class ApplicationContainer:
 
         Authority comes first, so that someone who may not search learns nothing
         about which complaints or incidents exist.
+
+        It checks that the complaint exists, and not that it has anything to do with
+        the incidents then asked for. Whoever may search can search every incident
+        under any filed complaint, and the trail shows which one they named.
         """
         principal.require(Authority.QUERY)
         reference = CaseReference.parse(raw, self.case_format)
@@ -206,4 +210,22 @@ def require_case_reference(
     not receive the parameter it needs, so the omission is a failure at import
     rather than a governance gap discovered later.
     """
-    return container.bind_case(principal, request.headers.get("x-case-reference"))
+    return bind_requested_case(
+        request, container, principal, request.headers.get("x-case-reference")
+    )
+
+
+def bind_requested_case(
+    request: Request,
+    container: ApplicationContainer,
+    principal: Principal,
+    raw: str | None,
+) -> CaseReference:
+    """Bind the case, and keep it with the request for the refusal log.
+
+    Before it is bound it is only what the caller claims, and is kept as that.
+    """
+    request.state.claimed_case = raw or ""
+    reference = container.bind_case(principal, raw)
+    request.state.case_reference = reference.value
+    return reference

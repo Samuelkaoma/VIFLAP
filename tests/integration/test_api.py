@@ -144,7 +144,7 @@ CASE = {"X-Case-Reference": "ZP-2025-01847"}
 
 class TestHealth:
     def test_reports_the_facts_needed_to_trust_the_deployment(self, client) -> None:
-        body = client.get("/health").json()
+        body = client.get("/health", headers=INVESTIGATOR).json()
         assert body["status"] == "ok"
         assert body["enrolled_incidents"] == 9
         assert body["audit_chain_intact"] is True

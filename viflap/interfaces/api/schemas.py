@@ -224,6 +224,8 @@ class AuditEntryResponse(_Base):
     """Position in the log. Pass it as ``before`` to read the page that follows."""
 
     timestamp: str
+    """Empty for an entry that could not be read."""
+
     actor_id: str
     actor_roles: list[str]
     action: str
@@ -280,8 +282,10 @@ class HealthResponse(_Base):
     status: Literal["ok"]
     mode: str
     notice: str
-    enrolled_incidents: int
+    enrolled_incidents: int | None
+    """Given only to a caller who is signed in, like ``audit_entries``."""
+
     audit_chain_intact: bool
-    audit_entries: int
+    audit_entries: int | None
     audit_checked_at: str
     case_reference_format: str

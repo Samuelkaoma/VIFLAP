@@ -51,8 +51,10 @@ from viflap.domain.errors import (
 from viflap.domain.governance import Authority, CaseReference, Principal
 from viflap.domain.hypotheses import PriorOdds
 from viflap.domain.linkage import IncidentId, IncidentPair
+from viflap.infrastructure.audit import UNREADABLE_ENTRY
 from viflap.interfaces.api.dependencies import (
     ApplicationContainer,
+    bind_requested_case,
     get_container,
     require_case_reference,
     resolve_principal,
@@ -132,33 +134,49 @@ _LONGEST_RECORDED = 200
 
 
 def record_refusal(
-    request: Request, error_type: str, message: str, context: Mapping[str, Any]
+    request: Request,
+    error_type: str,
+    message: str,
+    context: Mapping[str, Any],
+    verified_actor: str = "",
 ) -> None:
     """Record a request that was refused before any use case could record it.
 
     A name that was never verified is kept as a claim. Writing it as the actor
-    would let anyone put another person's name in the trail.
+    would let anyone put another person's name in the trail. A case that was never
+    bound is kept as a claim for the same reason.
     """
     container = get_container(request)
     principal: Principal | None = getattr(request.state, "principal", None)
+    actor = principal.identifier if principal else verified_actor
+    case_reference: str = getattr(request.state, "case_reference", "")
+    claimed_case: str = getattr(
+        request.state, "claimed_case", request.headers.get("x-case-reference", "")
+    )
+    requested: dict[str, str] = getattr(request.state, "requested", {})
     parameters = {
         "method": request.method,
         "path": request.url.path,
         "message": message,
-        "claimed_id": request.headers.get("x-analyst-id", "") if principal is None else "",
-        "claimed_case": request.headers.get("x-case-reference", ""),
+        "claimed_id": "" if actor else request.headers.get("x-analyst-id", ""),
+        "claimed_case": "" if case_reference else claimed_case,
+        **{
+            name: request.query_params.get(name, "")
+            for name in ("incident_a", "incident_b")
+        },
+        **requested,
         **{f"detail.{key}": value for key, value in list(context.items())[:10]},
     }
     _record_unless_damaged(
         container,
         AuditRecord(
             timestamp=container.clock.now(),
-            actor_id=principal.identifier if principal else "unverified",
+            actor_id=actor[:_LONGEST_RECORDED] or "unverified",
             actor_roles=(
                 tuple(sorted(role.value for role in principal.roles)) if principal else ()
             ),
             action="refused_request",
-            case_reference="",
+            case_reference=case_reference,
             parameters={
                 key[:_LONGEST_RECORDED]: str(value)[:_LONGEST_RECORDED]
                 for key, value in parameters.items()
@@ -209,7 +227,13 @@ def _install_error_handlers(app: FastAPI) -> None:
         request: Request, status_code: int, exc: ViflapError, remedy: str = ""
     ) -> JSONResponse:
         if not exc.audited:
-            record_refusal(request, type(exc).__name__, exc.message, exc.context)
+            record_refusal(
+                request,
+                type(exc).__name__,
+                exc.message,
+                exc.context,
+                verified_actor=exc.verified_actor,
+            )
         streams = (
             present_streams(exc.outcomes)
             if isinstance(exc, NoContributingStreamError)
@@ -366,16 +390,25 @@ def _install_routes(app: FastAPI) -> None:
         return {"status": "ok"}
 
     @app.get("/health", response_model=HealthResponse, tags=["operations"])
-    def health(container: Container) -> HealthResponse:
-        """The facts an operator needs to trust the deployment."""
+    def health(request: Request, container: Container) -> HealthResponse:
+        """The facts an operator needs to trust the deployment.
+
+        Open to anyone, because the sign-in page needs the notice. How much is held
+        here is told only to someone whose identity was verified.
+        """
         checked_at, verification = remembered.get()
+        try:
+            container.principals.resolve(request.headers)
+            known = True
+        except ViflapError:
+            known = False
         return HealthResponse(
             status="ok",
             mode=container.deployment.mode,
             notice=container.deployment.notice,
-            enrolled_incidents=container.incidents.count(),
+            enrolled_incidents=container.incidents.count() if known else None,
             audit_chain_intact=verification.is_intact,
-            audit_entries=verification.n_entries,
+            audit_entries=verification.n_entries if known else None,
             audit_checked_at=checked_at.isoformat(),
             case_reference_format=container.case_format.description,
         )
@@ -446,6 +479,7 @@ def _install_routes(app: FastAPI) -> None:
         summary="Search the enrolled population",
     )
     def search(
+        request: Request,
         container: Container,
         caller: Caller,
         body: SearchRequestBody,
@@ -456,7 +490,8 @@ def _install_routes(app: FastAPI) -> None:
         prior. Presenting the ranking without it invites the reader to treat the
         top entry as an answer, which for a large search it is usually not.
         """
-        case = container.bind_case(caller, body.case_reference)
+        request.state.requested = {"probe": body.probe_incident_id}
+        case = bind_requested_case(request, container, caller, body.case_reference)
         results = container.search.execute(
             SearchRequest(
                 probe=IncidentId(body.probe_incident_id),
@@ -524,7 +559,9 @@ def _install_routes(app: FastAPI) -> None:
         return [
             AuditEntryResponse(
                 sequence=entry.sequence,
-                timestamp=entry.timestamp.isoformat(),
+                timestamp=(
+                    "" if entry.action == UNREADABLE_ENTRY else entry.timestamp.isoformat()
+                ),
                 actor_id=entry.actor_id,
                 actor_roles=list(entry.actor_roles),
                 action=entry.action,

@@ -375,6 +375,72 @@ def test_a_deployment_must_say_how_callers_are_recognised(tmp_path) -> None:
         )
 
 
+class TestARefusalKeepsWhoAndWhat:
+    UNKNOWN = "DEMO-2026-99999"
+
+    def _signed(self, tmp_path, roles):
+        container = build_demonstration_container(tmp_path / "signed.jsonl")
+        container.principals = SignedIdentityResolver(KEY)
+        token = issue_token(
+            KEY, "officer-7", roles=roles, lifetime_seconds=60, now=time.time()
+        )
+        client = TestClient(create_app(container), raise_server_exceptions=False)
+        return container, client, {"Authorization": f"Bearer {token}"}
+
+    def test_a_signed_name_with_forbidden_roles_is_named(self, tmp_path) -> None:
+        roles = [AnalystRole.INVESTIGATOR, AnalystRole.OVERSIGHT_AUDITOR]
+        container, client, headers = self._signed(tmp_path, roles)
+        assert client.get("/api/v1/session", headers=headers).status_code == 403
+        assert container.audit.query(limit=1)[0].actor_id == "officer-7"
+
+    def test_the_case_filter_finds_a_refusal_under_that_case(
+        self, client, investigator, auditor
+    ) -> None:
+        params = {**COMPARE, "incident_b": self.UNKNOWN}
+        response = client.post(
+            "/api/v1/comparisons", headers={**investigator, **CASE}, params=params
+        )
+        assert response.status_code == 404
+        entry = _entries(client, auditor, case_reference=DEMONSTRATION_CASE)[0]
+        assert entry["action"] == "refused_request"
+        assert entry["case_reference"] == DEMONSTRATION_CASE
+        assert entry["parameters"]["incident_b"] == self.UNKNOWN
+
+    def test_a_case_that_was_only_claimed_is_found_and_labelled(
+        self, client, investigator, auditor
+    ) -> None:
+        assert _search(client, investigator, case="ZP-2025-77777").status_code == 403
+        entry = _entries(client, auditor, case_reference="ZP-2025-77777")[0]
+        assert entry["case_reference"] == ""
+        assert entry["parameters"]["claimed_case"] == "ZP-2025-77777"
+        assert entry["parameters"]["probe"] == "DEMO-2026-00001"
+
+    def test_an_authority_refusal_says_what_was_asked_for(self, client, auditor) -> None:
+        client.post("/api/v1/comparisons", headers={**auditor, **CASE}, params=COMPARE)
+        entry = _entries(client, auditor, actor_id="demo-auditor", limit=2)[1]
+        assert entry["parameters"]["incident_a"] == COMPARE["incident_a"]
+        assert entry["parameters"]["incident_b"] == COMPARE["incident_b"]
+
+
+def test_an_auditor_can_read_past_a_malformed_entry(tmp_path) -> None:
+    path = tmp_path / "audit.jsonl"
+    client = TestClient(
+        create_app(build_demonstration_container(path)), raise_server_exceptions=False
+    )
+    auditor = _sign_in(client, "demo-auditor")
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join(["{}", *lines[1:]]) + "\n", encoding="utf-8")
+    assert _entries(client, auditor)[-1]["action"] == "unreadable_entry"
+
+
+def test_health_gives_counts_only_to_someone_signed_in(client, auditor) -> None:
+    anyone = client.get("/health").json()
+    assert anyone["audit_chain_intact"] is True
+    assert anyone["enrolled_incidents"] is None
+    assert anyone["audit_entries"] is None
+    assert client.get("/health", headers=auditor).json()["enrolled_incidents"] == 6
+
+
 def test_nothing_is_done_that_cannot_be_recorded(tmp_path) -> None:
     from viflap.infrastructure.audit import FileAuditLog
 
