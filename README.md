@@ -135,8 +135,9 @@ others, at 12.2 kbit/s:
 | babble 20 dB | 15 s | 0.220 [0.195, 0.254] | yes | 0.066 [0.052, 0.086] | yes |
 | babble 20 dB | 5 s | 0.402 [0.377, 0.446] | undecided | 0.181 [0.163, 0.210] | yes |
 
-ECAPA is a borrowed extractor, trained elsewhere on other speech. These are the
-milder conditions. The full 30-condition sweep, at lower bit rates and in worse
+ECAPA is a borrowed extractor, trained elsewhere on other speech. The bit rate is
+a label: the channel model sets a quantiser step and a pulse count from it, and
+keeps to no bit budget. These are the milder conditions. The full 30-condition sweep, at lower bit rates and in worse
 noise, was last run with an earlier model trained on 306 speakers: none met the
 threshold, 6 were falsified (all at 5 s) and 24 were undecided.
 
@@ -242,6 +243,9 @@ These are capabilities the software lacks, not rules it is expected to follow.
   last entry is kept in a second file, so entries cut from the end are noticed.
   That only helps if whoever can edit the log cannot edit the second file, so keep
   the two apart with `VIFLAP_AUDIT_HEAD`.
+  Once damage is found, work on evidence stops and an auditor can still read what
+  is left. Anyone who can reach the service can add refusals to the log, so put a
+  rate limit in front of it.
 - **Enforced retention.** Deletion is logged *before* it happens. Audit entries
   outlive the data they describe.
 - **No vocabulary for identity.** Text crossing the boundary passes through a
@@ -373,10 +377,12 @@ python -m scripts.serve_trained
 The incidents are invented and each is a public recording. The script refuses a
 model that does not list its training speakers, or that was trained on any
 speaker it is about to serve. It also leaves out speakers the synthetic-speech
-detector was trained on, and runs that detector on every recording it enrols. An
-earlier version of this script defaulted to a model whose training speakers
-overlapped both other groups under the current split, so its numbers were too
-strong.
+detector was trained on, and runs that detector on every recording it enrols.
+
+An earlier version of this script defaulted to `models/acoustic.npz`, whose file
+does not say who it was trained on. Rebuilding its original 209-speaker split
+showed that, of its 125 training speakers, 22 are now in the development group and
+24 in the evaluation group. So its numbers may have been too favourable.
 
 The investigator interface is in [`frontend/`](frontend/README.md).
 

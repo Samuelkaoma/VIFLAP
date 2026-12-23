@@ -34,7 +34,7 @@ export const VerificationResult: React.FC<{ value: AuditVerification }> = ({ val
       : [
           'declined',
           'The trail is in order, but its end is unproven',
-          'There is no separate record of where it ended, so entries removed from the end would not show.',
+          sentence(value.detail),
         ];
   return (
     <div className={`notice notice--${tone}`} role="status">

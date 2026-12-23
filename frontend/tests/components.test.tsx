@@ -27,7 +27,7 @@ import {
 } from '../src/domain';
 import { VerificationResult } from '../src/pages/AuditPage';
 import { SignInPage } from '../src/pages/SignInPage';
-import { findViolations } from '../src/safety/language';
+import { findViolations, formatPosterior } from '../src/safety/language';
 
 const text = (node: React.ReactElement): string =>
   renderToStaticMarkup(node)
@@ -267,6 +267,13 @@ describe('checking the trail', () => {
     const value = { ...base, is_intact: false, end_checked: true, first_broken_index: 2 };
     expect(text(<VerificationResult value={value} />)).toContain('entry 3');
   });
+});
+
+it('never rounds a probability up to certainty, or a weak ratio up to support', () => {
+  expect(formatPosterior(0.99996)).toBe('more than 99.9%');
+  expect(formatPosterior(0.998)).toBe('99.8%');
+  expect(describeRatio(0.25)).toContain('too weak');
+  expect(describeRatio(1)).not.toContain('too weak');
 });
 
 it('no screen uses the vocabulary of identity', () => {

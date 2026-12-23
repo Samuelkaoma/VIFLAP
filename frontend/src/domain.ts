@@ -97,7 +97,9 @@ export function describeRatio(log10Lr: number): string {
   }
   const [likelier, other] =
     log10Lr > 0 ? ['one actor was', 'different actors were'] : ['different actors were', 'one actor was'];
-  return `This evidence is about ${size} times more probable if ${likelier} behind both incidents than if ${other}.`;
+  return `This evidence is about ${size} times more probable if ${likelier} behind both incidents than if ${other}.${
+    Math.abs(log10Lr) < 0.3 ? ' That is too weak to help either way.' : ''
+  }`;
 }
 
 /** How the evidence moves the odds: "× 200" or "÷ 50". */

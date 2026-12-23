@@ -159,8 +159,9 @@ export const App: React.FC = () => {
         <div className="deployment" role="note">
           {service?.health.audit_chain_intact === false && (
             <p className="deployment__alarm">
-              The audit trail failed its check. Someone must investigate before this
-              service is used.
+              The audit trail failed its check, so searches and comparisons are stopped.
+              An auditor can still read it, but nothing new is being recorded. Someone
+              must investigate.
             </p>
           )}
           {notice && <p>{notice}</p>}
