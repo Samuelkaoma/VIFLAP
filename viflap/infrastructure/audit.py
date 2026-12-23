@@ -275,18 +275,24 @@ class FileAuditLog:
         Raises
         ------
         AuditIntegrityError
-            If the log ends before its recorded head, or its last entry cannot
-            be read. Auditing must stop until someone has looked: carrying on
-            would write new entries over the evidence.
+            If its last entry cannot be read, so nothing can follow it.
+
+        A log that ends before its recorded head, or no longer carries the entry
+        the head names, still opens. Whoever investigates needs to read it and
+        :meth:`verify` it. It takes no new entries: :meth:`record` raises, so
+        nothing that must be recorded can be done.
         """
         self._path = Path(path)
         self._head_path = Path(head_path) if head_path else default_head_path(self._path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._head_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
+        self._breach: AuditIntegrityError | None = None
 
         head = _read_head(self._head_path)
         self._previous_hash, self._sequence, fragment = self._read_tail(head)
+        if self._breach is not None:
+            return
         had_entries = self._sequence > 0
         if fragment:
             self._set_fragment_aside(fragment)
@@ -331,21 +337,21 @@ class FileAuditLog:
         entry_hash, sequence = self._read_entry(last) if last else (GENESIS, 0)
         if head is not None:
             if sequence < head.sequence:
-                raise AuditIntegrityError(
+                self._breach = AuditIntegrityError(
                     "the end of the audit log has been cut; it ends before the last "
                     "entry known to have been written",
                     path=str(self._path),
                     last_entry=sequence,
                     recorded_head=head.sequence,
                 )
-            if head.sequence and at_head != head.entry_hash:
-                raise AuditIntegrityError(
+            elif head.sequence and at_head != head.entry_hash:
+                self._breach = AuditIntegrityError(
                     "the audit log has been rewritten; it does not carry the entry "
                     "its recorded head names",
                     path=str(self._path),
                     recorded_head=head.sequence,
                 )
-        if last and not last.endswith(b"\n"):
+        if self._breach is None and last and not last.endswith(b"\n"):
             # The whole entry reached the disk and only its line ending did not.
             self._append(b"\n")
         return entry_hash, sequence, fragment
@@ -418,8 +424,17 @@ class FileAuditLog:
             os.fsync(handle.fileno())
 
     def record(self, entry: AuditRecord) -> str:
-        """Append an entry and return its hash."""
+        """Append an entry and return its hash.
+
+        Raises
+        ------
+        AuditIntegrityError
+            If the log was found cut or rewritten when it was opened. Writing
+            on would bury the evidence of that.
+        """
         with self._lock:
+            if self._breach is not None:
+                raise self._breach
             sequence = self._sequence + 1
             body = self._body(entry, sequence)
             entry_hash = _entry_hash(self._previous_hash, body)
@@ -450,7 +465,11 @@ class FileAuditLog:
     def verify(self) -> ChainVerification:
         """Recompute the whole chain, and check it ends where this service left it."""
         with self._lock:
-            head = _Head(self._sequence, self._previous_hash)
+            head: _Head | None = _Head(self._sequence, self._previous_hash)
+            if self._breach is not None:
+                # What is on disk is not what was recorded, so the end found at
+                # opening is not a standard to hold it to.
+                head = _read_head(self._head_path)
             size = self._path.stat().st_size if self._path.exists() else 0
         return _verify_chain(self._path, head, max_bytes=size)
 

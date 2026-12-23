@@ -67,8 +67,18 @@ class TestACutTailIsNoticed:
     def test_a_restarted_service_refuses_to_carry_on(self, path) -> None:
         _write(FileAuditLog(path), 20)
         _keep(path, 10)
+        left = path.read_bytes()
+        reopened = FileAuditLog(path)
         with pytest.raises(AuditIntegrityError, match="cut"):
-            FileAuditLog(path)
+            _write(reopened, 1)
+        assert path.read_bytes() == left
+
+    def test_what_is_left_can_still_be_read_and_checked(self, path) -> None:
+        _write(FileAuditLog(path), 20)
+        _keep(path, 10)
+        reopened = FileAuditLog(path)
+        assert len(reopened.query()) == 10
+        assert not reopened.verify().is_intact
 
     def test_a_rebuilt_chain_is_noticed(self, path, tmp_path) -> None:
         """The starting value is public, so anyone can write a valid chain."""
@@ -160,7 +170,7 @@ class TestADamagedTail:
         content = path.read_bytes()
         path.write_bytes(content[:-20])
         with pytest.raises(AuditIntegrityError):
-            FileAuditLog(path)
+            _write(FileAuditLog(path), 1)
         assert path.read_bytes() == content[:-20]
 
     def test_a_complete_but_unreadable_last_line_still_stops_the_service(
