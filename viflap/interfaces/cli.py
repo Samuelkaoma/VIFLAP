@@ -32,28 +32,34 @@ def _verify_audit(arguments: argparse.Namespace) -> int:
     SHA-256 and the canonical serialisation — which the output of this command
     documents well enough to write.
     """
-    from viflap.infrastructure.audit import FileAuditLog
+    from viflap.infrastructure.audit import default_head_path, verify_log
 
     path = Path(arguments.path)
-    if not path.exists():
+    if not path.exists() and not (arguments.head or default_head_path(path).exists()):
         print(f"No audit log at {path}", file=sys.stderr)
         return 2
 
-    verification = FileAuditLog(path).verify()
+    head = Path(arguments.head) if arguments.head else None
+    verification = verify_log(path, head)
     report = {
         "path": str(path),
         "intact": verification.is_intact,
         "entries": verification.n_entries,
         "first_broken_index": verification.first_broken_index,
+        "end_checked": verification.end_checked,
         "detail": verification.detail,
     }
     print(json.dumps(report, indent=2))
 
     if not verification.is_intact:
+        extent = (
+            f"Entries before index {verification.first_broken_index} remain "
+            f"trustworthy; entries from that point on cannot be relied upon."
+            if verification.first_broken_index is not None
+            else "Nothing in it can be relied upon until the head is restored."
+        )
         print(
-            "\nThe chain does not verify. Entries before index "
-            f"{verification.first_broken_index} remain trustworthy; entries from "
-            f"that point on cannot be relied upon. This is a matter for "
+            f"\nThe log does not verify. {extent} This is a matter for "
             f"investigation, not for re-running the command.",
             file=sys.stderr,
         )
@@ -143,6 +149,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     verify = subparsers.add_parser("verify-audit", help="verify an audit log's hash chain")
     verify.add_argument("path", help="path to the audit log")
+    verify.add_argument(
+        "--head",
+        help="the recorded head to compare the end with (default: beside the log)",
+    )
     verify.set_defaults(handler=_verify_audit)
 
     describe = subparsers.add_parser(

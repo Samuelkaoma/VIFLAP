@@ -283,6 +283,8 @@ class AuditRecord:
     case_reference: str
     parameters: Mapping[str, Any] = field(default_factory=dict)
     outcome: str = "ok"
+    sequence: int | None = None
+    """Position in the log. Set by the log when an entry is read back."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -293,6 +295,10 @@ class ChainVerification:
     n_entries: int
     first_broken_index: int | None = None
     detail: str = ""
+    end_checked: bool = False
+    """Whether the end of the log was compared with a separately kept record of
+    where it should be. Without that, entries cut from the end go unnoticed:
+    what is left is a shorter chain that verifies perfectly."""
 
 
 @runtime_checkable
@@ -312,4 +318,12 @@ class AuditSink(Protocol):
         since: datetime | None = None,
         until: datetime | None = None,
         limit: int | None = None,
-    ) -> Sequence[AuditRecord]: ...
+        before_sequence: int | None = None,
+    ) -> Sequence[AuditRecord]:
+        """Entries matching the filters, newest first.
+
+        Pass the last entry's ``sequence`` as ``before_sequence`` for the next
+        page. A position is used rather than an offset because the log grows
+        while it is being read, and an offset would then repeat entries.
+        """
+        ...

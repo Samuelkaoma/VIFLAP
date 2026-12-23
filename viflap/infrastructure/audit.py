@@ -14,6 +14,20 @@ hash, which breaks the link to entry ``k+1``, and so on to the end. An editor
 must therefore recompute every subsequent hash, and if a hash from the tail has
 been published or countersigned externally, even that fails.
 
+What the chain does not see, and the recorded head
+---------------------------------------------------
+Entries cut from the *end* leave a shorter chain that verifies perfectly, and
+the starting value is public, so anyone who can write the file can also write a
+whole new chain. The chain alone detects neither.
+
+So the position and hash of the latest entry are also kept in a second small
+file, the *head*. A log that ends before the recorded head, or carries a
+different hash there, does not verify. By default the head sits beside the log,
+which catches accidents and careless edits. It catches a determined operator
+only if it is kept where they cannot write: a different volume, machine or
+custodian. ``head_path`` exists for that, and arranging it is a deployment
+decision this module cannot make.
+
 Three implementation details that a naive version gets wrong
 -------------------------------------------------------------
 **Canonical serialisation.** The hash is taken over a deterministic encoding —
@@ -41,7 +55,10 @@ import hashlib
 import json
 import os
 import threading
+import time
+from collections import deque
 from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -49,7 +66,7 @@ from typing import Any
 from viflap.application.ports import AuditRecord, ChainVerification
 from viflap.domain.errors import AuditIntegrityError
 
-__all__ = ["GENESIS", "FileAuditLog", "canonical_json"]
+__all__ = ["GENESIS", "FileAuditLog", "canonical_json", "verify_log"]
 
 #: Seed of the chain. A fixed, published value, so that the first entry's hash
 #: is verifiable by anyone rather than depending on a secret.
@@ -73,6 +90,174 @@ def canonical_json(payload: Mapping[str, Any]) -> str:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _Head:
+    """Where the log ended when it was last written."""
+
+    sequence: int
+    entry_hash: str
+
+
+def default_head_path(log_path: Path) -> Path:
+    return log_path.with_name(log_path.name + ".head")
+
+
+def _read_head(path: Path) -> _Head | None:
+    if not path.exists():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        return _Head(int(payload["sequence"]), str(payload["entry_hash"]))
+    except (ValueError, KeyError, TypeError) as exc:
+        raise AuditIntegrityError(
+            "the recorded head of the audit log is unreadable", path=str(path)
+        ) from exc
+
+
+def _write_head(path: Path, head: _Head) -> None:
+    """Replace the head in one step, so a crash leaves the old one or the new one."""
+    temporary = path.with_name(path.name + ".tmp")
+    with temporary.open("w", encoding="utf-8") as handle:
+        handle.write(json.dumps(asdict(head)))
+        handle.flush()
+        os.fsync(handle.fileno())
+    for attempt in range(5):
+        try:
+            temporary.replace(path)
+            return
+        except PermissionError:
+            # Windows refuses while another process has the file open to read.
+            if attempt == 4:
+                raise
+            time.sleep(0.02)
+
+
+def _entry_hash(previous_hash: str, body: Mapping[str, Any]) -> str:
+    return hashlib.sha256(
+        (previous_hash + canonical_json(body)).encode("utf-8")
+    ).hexdigest()
+
+
+def _parse(line: bytes) -> dict[str, Any]:
+    """Parse one line, raising ``ValueError`` for anything that is not an entry."""
+    record = json.loads(line.decode("utf-8"))
+    if not isinstance(record, dict):
+        raise ValueError("not an object")
+    return record
+
+
+def verify_log(path: Path, head_path: Path | None = None) -> ChainVerification:
+    """Verify a log from its files alone, changing nothing.
+
+    For an oversight body. It needs no running service and never repairs what it
+    finds, because the state of a damaged log is itself evidence.
+    """
+    try:
+        head = _read_head(head_path or default_head_path(path))
+    except AuditIntegrityError as exc:
+        return ChainVerification(is_intact=False, n_entries=0, detail=exc.message)
+    return _verify_chain(path, head)
+
+
+def _verify_chain(
+    path: Path, head: _Head | None, max_bytes: int | None = None
+) -> ChainVerification:
+    """Recompute the chain from the genesis value and compare its end with ``head``.
+
+    Reports the index of the first broken link rather than a bare boolean.
+    An oversight body investigating a breach needs to know *where* the chain
+    was altered: entries before that point are still trustworthy, and
+    narrowing the window is most of the investigation.
+
+    ``max_bytes`` stops at the size the log had when the check began, so entries
+    being appended meanwhile are not mistaken for damage.
+    """
+
+    def broken(index: int, detail: str) -> ChainVerification:
+        return ChainVerification(
+            is_intact=False,
+            n_entries=count,
+            first_broken_index=index,
+            detail=detail,
+            end_checked=head is not None,
+        )
+
+    previous = GENESIS
+    count = 0
+    consumed = 0
+    head_hash: str | None = None
+
+    if path.exists():
+        with path.open("rb") as handle:
+            for index, line in enumerate(handle):
+                if max_bytes is not None and consumed >= max_bytes:
+                    break
+                consumed += len(line)
+                if not line.strip():
+                    continue
+                try:
+                    record = _parse(line)
+                except ValueError:
+                    if not line.endswith(b"\n"):
+                        return broken(
+                            index,
+                            "the last entry is half-written; the entries before it verify",
+                        )
+                    return broken(index, "entry is not valid JSON")
+
+                stored = record.pop("entry_hash", None)
+                if stored is None:
+                    return broken(index, "entry carries no hash")
+                if record.get("sequence") != index + 1:
+                    return broken(
+                        index,
+                        f"sequence number {record.get('sequence')} disagrees "
+                        f"with position {index + 1}; an entry has been "
+                        f"removed or reordered",
+                    )
+                if _entry_hash(previous, record) != stored:
+                    return broken(
+                        index,
+                        "recomputed hash differs from the stored hash; "
+                        "this entry or one before it has been altered",
+                    )
+                previous = stored
+                count += 1
+                if head is not None and count == head.sequence:
+                    head_hash = stored
+
+    if head is None:
+        return ChainVerification(
+            is_intact=True,
+            n_entries=count,
+            detail=(
+                "all entries verify against genesis, but there is no recorded head "
+                "to compare the end with, so this cannot show whether later entries "
+                "were removed"
+                if count
+                else "log is empty"
+            ),
+        )
+    if count < head.sequence:
+        return broken(
+            count,
+            f"the log ends at entry {count}, but {head.sequence} entries were "
+            f"recorded; the end of the log has been cut",
+        )
+    if head.sequence and head_hash != head.entry_hash:
+        return broken(
+            head.sequence - 1,
+            f"entry {head.sequence} is not the entry recorded there; the log has "
+            f"been rewritten",
+        )
+    return ChainVerification(
+        is_intact=True,
+        n_entries=count,
+        detail="all entries verify against genesis, and the end agrees with the recorded head",
+        end_checked=True,
+    )
+
+
 class FileAuditLog:
     """A hash-chained audit log backed by a JSON Lines file.
 
@@ -84,11 +269,34 @@ class FileAuditLog:
     (stale locks blocking all auditing) worse than the one it prevents.
     """
 
-    def __init__(self, path: Path | str) -> None:
+    def __init__(self, path: Path | str, head_path: Path | str | None = None) -> None:
+        """Open a log, creating it if it does not exist.
+
+        Raises
+        ------
+        AuditIntegrityError
+            If the log ends before its recorded head, or its last entry cannot
+            be read. Auditing must stop until someone has looked: carrying on
+            would write new entries over the evidence.
+        """
         self._path = Path(path)
+        self._head_path = Path(head_path) if head_path else default_head_path(self._path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._head_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
-        self._previous_hash, self._sequence = self._read_tail()
+
+        head = _read_head(self._head_path)
+        self._previous_hash, self._sequence, fragment = self._read_tail(head)
+        had_entries = self._sequence > 0
+        if fragment:
+            self._set_fragment_aside(fragment)
+        if had_entries and head is None:
+            self._record_own("audit_head_missing", {"entries_found": self._sequence})
+
+    @property
+    def head_path(self) -> Path:
+        """Where the position and hash of the latest entry are kept."""
+        return self._head_path
 
     @property
     def path(self) -> Path:
@@ -99,23 +307,61 @@ class FileAuditLog:
         """Number of entries written."""
         return self._sequence
 
-    def _read_tail(self) -> tuple[str, int]:
-        """Recover the chain head once, at construction."""
-        if not self._path.exists() or self._path.stat().st_size == 0:
-            return GENESIS, 0
+    def _read_tail(self, head: _Head | None) -> tuple[str, int, bytes]:
+        """Recover the chain head once, at construction.
 
-        last_line = ""
-        with self._path.open("r", encoding="utf-8") as handle:
-            for line in handle:
-                if line.strip():
-                    last_line = line
-        if not last_line:
-            return GENESIS, 0
+        Returns the last hash and sequence number, and any half-written line
+        after them.
+        """
+        last = b""
+        at_head: str | None = None
+        fragment = b""
+        if self._path.exists():
+            with self._path.open("rb") as handle:
+                for index, line in enumerate(handle):
+                    if not line.strip():
+                        continue
+                    if not line.endswith(b"\n") and not self._is_entry(line):
+                        fragment = line
+                        break
+                    last = line
+                    if head is not None and index + 1 == head.sequence:
+                        at_head = self._read_entry(line)[0]
 
+        entry_hash, sequence = self._read_entry(last) if last else (GENESIS, 0)
+        if head is not None:
+            if sequence < head.sequence:
+                raise AuditIntegrityError(
+                    "the end of the audit log has been cut; it ends before the last "
+                    "entry known to have been written",
+                    path=str(self._path),
+                    last_entry=sequence,
+                    recorded_head=head.sequence,
+                )
+            if head.sequence and at_head != head.entry_hash:
+                raise AuditIntegrityError(
+                    "the audit log has been rewritten; it does not carry the entry "
+                    "its recorded head names",
+                    path=str(self._path),
+                    recorded_head=head.sequence,
+                )
+        if last and not last.endswith(b"\n"):
+            # The whole entry reached the disk and only its line ending did not.
+            self._append(b"\n")
+        return entry_hash, sequence, fragment
+
+    @staticmethod
+    def _is_entry(line: bytes) -> bool:
         try:
-            record = json.loads(last_line)
+            return "entry_hash" in _parse(line)
+        except ValueError:
+            return False
+
+    def _read_entry(self, line: bytes) -> tuple[str, int]:
+        try:
+            record = _parse(line)
             return str(record["entry_hash"]), int(record["sequence"])
-        except (json.JSONDecodeError, KeyError, ValueError) as exc:
+        except (KeyError, ValueError, TypeError) as exc:
             raise AuditIntegrityError(
                 "the audit log's final entry is unreadable; the chain head "
                 "cannot be established and appending would silently start a "
@@ -123,24 +369,66 @@ class FileAuditLog:
                 path=str(self._path),
             ) from exc
 
+    def _set_fragment_aside(self, fragment: bytes) -> None:
+        """Recover from a write the machine did not finish.
+
+        ``record`` returns only once an entry is on disk, so a half-written line
+        belongs to an operation nobody was told had been recorded. The bytes are
+        kept in a file of their own, and the repair is itself an entry.
+        """
+        digest = hashlib.sha256(fragment).hexdigest()
+        kept = self._path.with_name(f"{self._path.name}.fragment-{digest[:12]}")
+        with kept.open("wb") as handle:
+            handle.write(fragment)
+            handle.flush()
+            os.fsync(handle.fileno())
+        with self._path.open("r+b") as handle:
+            handle.truncate(self._path.stat().st_size - len(fragment))
+            handle.flush()
+            os.fsync(handle.fileno())
+        self._record_own(
+            "audit_tail_repaired",
+            {
+                "fragment_file": kept.name,
+                "fragment_sha256": digest,
+                "fragment_bytes": len(fragment),
+            },
+        )
+
+    def _record_own(self, action: str, parameters: Mapping[str, Any]) -> None:
+        """Record something the log did itself, not something a person asked for."""
+        self.record(
+            AuditRecord(
+                timestamp=datetime.now(UTC),
+                actor_id="audit-log",
+                actor_roles=(),
+                action=action,
+                case_reference="",
+                parameters=parameters,
+            )
+        )
+
+    def _append(self, data: bytes) -> None:
+        with self._path.open("ab") as handle:
+            handle.write(data)
+            handle.flush()
+            # fsync, not just flush: flush moves the bytes to the operating
+            # system, fsync moves them to the disk. A power loss between the
+            # two loses the entry while the caller believes it recorded.
+            os.fsync(handle.fileno())
+
     def record(self, entry: AuditRecord) -> str:
         """Append an entry and return its hash."""
         with self._lock:
             sequence = self._sequence + 1
             body = self._body(entry, sequence)
-            entry_hash = self._hash(self._previous_hash, body)
-
+            entry_hash = _entry_hash(self._previous_hash, body)
             line = canonical_json({**body, "entry_hash": entry_hash})
-            with self._path.open("a", encoding="utf-8") as handle:
-                handle.write(line + "\n")
-                handle.flush()
-                # fsync, not just flush: flush moves the bytes to the operating
-                # system, fsync moves them to the disk. A power loss between the
-                # two loses the entry while the caller believes it recorded.
-                os.fsync(handle.fileno())
+            self._append(line.encode("utf-8") + b"\n")
 
             self._previous_hash = entry_hash
             self._sequence = sequence
+            _write_head(self._head_path, _Head(sequence, entry_hash))
             return entry_hash
 
     @staticmethod
@@ -159,78 +447,12 @@ class FileAuditLog:
             "outcome": entry.outcome,
         }
 
-    @staticmethod
-    def _hash(previous_hash: str, body: Mapping[str, Any]) -> str:
-        return hashlib.sha256(
-            (previous_hash + canonical_json(body)).encode("utf-8")
-        ).hexdigest()
-
     def verify(self) -> ChainVerification:
-        """Recompute the whole chain from the genesis value.
-
-        Reports the index of the first broken link rather than a bare boolean.
-        An oversight body investigating a breach needs to know *where* the chain
-        was altered: entries before that point are still trustworthy, and
-        narrowing the window is most of the investigation.
-        """
-        if not self._path.exists() or self._path.stat().st_size == 0:
-            return ChainVerification(is_intact=True, n_entries=0, detail="log is empty")
-
-        previous = GENESIS
-        count = 0
-
-        with self._path.open("r", encoding="utf-8") as handle:
-            for index, line in enumerate(handle):
-                if not line.strip():
-                    continue
-                try:
-                    record = json.loads(line)
-                except json.JSONDecodeError:
-                    return ChainVerification(
-                        is_intact=False,
-                        n_entries=count,
-                        first_broken_index=index,
-                        detail="entry is not valid JSON",
-                    )
-
-                stored = record.pop("entry_hash", None)
-                if stored is None:
-                    return ChainVerification(
-                        is_intact=False,
-                        n_entries=count,
-                        first_broken_index=index,
-                        detail="entry carries no hash",
-                    )
-
-                if record.get("sequence") != index + 1:
-                    return ChainVerification(
-                        is_intact=False,
-                        n_entries=count,
-                        first_broken_index=index,
-                        detail=(
-                            f"sequence number {record.get('sequence')} disagrees "
-                            f"with position {index + 1}; an entry has been "
-                            f"removed or reordered"
-                        ),
-                    )
-
-                expected = self._hash(previous, record)
-                if expected != stored:
-                    return ChainVerification(
-                        is_intact=False,
-                        n_entries=count,
-                        first_broken_index=index,
-                        detail=(
-                            "recomputed hash differs from the stored hash; "
-                            "this entry or one before it has been altered"
-                        ),
-                    )
-                previous = stored
-                count += 1
-
-        return ChainVerification(
-            is_intact=True, n_entries=count, detail="all entries verify against genesis"
-        )
+        """Recompute the whole chain, and check it ends where this service left it."""
+        with self._lock:
+            head = _Head(self._sequence, self._previous_hash)
+            size = self._path.stat().st_size if self._path.exists() else 0
+        return _verify_chain(self._path, head, max_bytes=size)
 
     def query(
         self,
@@ -239,15 +461,20 @@ class FileAuditLog:
         since: datetime | None = None,
         until: datetime | None = None,
         limit: int | None = None,
+        before_sequence: int | None = None,
     ) -> Sequence[AuditRecord]:
-        """Read entries matching the given filters.
+        """Entries matching the given filters, newest first.
 
-        Streams the file rather than loading it. An audit log retained for seven
-        years does not fit comfortably in memory, and a query that exhausts
-        memory takes the auditing capability down with it.
+        Newest first, because what an auditor most needs is what just happened,
+        and one search writes an entry per candidate. Streams the file and keeps
+        only one page. An audit log retained for seven years does not fit
+        comfortably in memory, and a query that exhausts memory takes the
+        auditing capability down with it.
         """
-        results: list[AuditRecord] = []
+        page: deque[AuditRecord] = deque(maxlen=limit)
         for record in self._iter_records():
+            if before_sequence is not None and (record.sequence or 0) >= before_sequence:
+                break
             if case_reference and record.case_reference != case_reference:
                 continue
             if actor_id and record.actor_id != actor_id:
@@ -256,21 +483,19 @@ class FileAuditLog:
                 continue
             if until and record.timestamp > until:
                 continue
-            results.append(record)
-            if limit is not None and len(results) >= limit:
-                break
-        return results
+            page.append(record)
+        return list(reversed(page))
 
     def _iter_records(self) -> Iterator[AuditRecord]:
         if not self._path.exists():
             return
-        with self._path.open("r", encoding="utf-8") as handle:
+        with self._path.open("rb") as handle:
             for line in handle:
                 if not line.strip():
                     continue
                 try:
-                    payload = json.loads(line)
-                except json.JSONDecodeError:
+                    payload = _parse(line)
+                except ValueError:
                     continue
                 yield AuditRecord(
                     timestamp=datetime.fromisoformat(payload["timestamp"]),
@@ -280,4 +505,5 @@ class FileAuditLog:
                     case_reference=payload["case_reference"],
                     parameters=payload.get("parameters", {}),
                     outcome=payload.get("outcome", "ok"),
+                    sequence=payload.get("sequence"),
                 )

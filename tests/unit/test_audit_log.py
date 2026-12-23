@@ -1,0 +1,214 @@
+"""The audit log must notice what a chain alone cannot, and stay readable.
+
+A hash chain detects an altered or removed entry in the middle. It cannot
+detect entries cut from the end, because what is left is a valid shorter chain.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from viflap.application.ports import AuditRecord
+from viflap.domain.errors import AuditIntegrityError
+from viflap.infrastructure.audit import FileAuditLog, canonical_json, verify_log
+from viflap.interfaces.cli import main
+
+START = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def _write(log: FileAuditLog, count: int, start: int = 0) -> None:
+    for index in range(start, start + count):
+        log.record(
+            AuditRecord(
+                timestamp=START + timedelta(hours=index),
+                actor_id=f"actor-{index}",
+                actor_roles=("investigator",),
+                action="compare_incidents",
+                case_reference="ZP-2025-00001",
+            )
+        )
+
+
+@pytest.fixture
+def path(tmp_path: Path) -> Path:
+    return tmp_path / "audit.jsonl"
+
+
+def _keep(path: Path, count: int) -> None:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join(lines[:count]) + "\n", encoding="utf-8")
+
+
+class TestACutTailIsNoticed:
+    def test_by_the_running_service(self, path) -> None:
+        log = FileAuditLog(path)
+        _write(log, 20)
+        _keep(path, 10)
+        result = log.verify()
+        assert not result.is_intact
+        assert "20" in result.detail and "10" in result.detail
+
+    def test_by_an_independent_check_of_the_files(self, path) -> None:
+        log = FileAuditLog(path)
+        _write(log, 20)
+        _keep(path, 19)
+        assert not verify_log(path, log.head_path).is_intact
+
+    def test_a_whole_deleted_log_is_not_an_empty_one(self, path) -> None:
+        log = FileAuditLog(path)
+        _write(log, 3)
+        path.unlink()
+        assert not verify_log(path, log.head_path).is_intact
+
+    def test_a_restarted_service_refuses_to_carry_on(self, path) -> None:
+        _write(FileAuditLog(path), 20)
+        _keep(path, 10)
+        with pytest.raises(AuditIntegrityError, match="cut"):
+            FileAuditLog(path)
+
+    def test_a_rebuilt_chain_is_noticed(self, path, tmp_path) -> None:
+        """The starting value is public, so anyone can write a valid chain."""
+        log = FileAuditLog(path)
+        _write(log, 5)
+        forged = FileAuditLog(tmp_path / "forged.jsonl")
+        _write(forged, 5, start=100)
+        path.write_bytes(forged.path.read_bytes())
+        assert not verify_log(path, log.head_path).is_intact
+
+    def test_a_longer_log_than_the_recorded_head_is_fine(self, path) -> None:
+        """A crash can land between writing the entry and recording the head."""
+        log = FileAuditLog(path)
+        _write(log, 3)
+        head = log.head_path.read_bytes()
+        _write(log, 1, start=3)
+        log.head_path.write_bytes(head)
+        assert verify_log(path, log.head_path).is_intact
+        FileAuditLog(path)
+
+    def test_the_head_can_be_kept_somewhere_else(self, path, tmp_path) -> None:
+        elsewhere = tmp_path / "custody" / "head.json"
+        _write(FileAuditLog(path, head_path=elsewhere), 2)
+        assert json.loads(elsewhere.read_text())["sequence"] == 2
+
+
+class TestAMissingHeadIsDeclared:
+    def test_verification_says_the_end_was_not_checked(self, path) -> None:
+        log = FileAuditLog(path)
+        _write(log, 3)
+        log.head_path.unlink()
+        result = verify_log(path, log.head_path)
+        assert result.is_intact
+        assert not result.end_checked
+        assert "cannot" in result.detail
+
+    def test_starting_without_one_leaves_a_permanent_entry(self, path) -> None:
+        log = FileAuditLog(path)
+        _write(log, 3)
+        log.head_path.unlink()
+        restarted = FileAuditLog(path)
+        assert restarted.query()[0].action == "audit_head_missing"
+        assert restarted.verify().end_checked
+
+
+class TestADamagedTail:
+    def test_verification_reports_it(self, path) -> None:
+        log = FileAuditLog(path)
+        _write(log, 3)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write('{"action":"comp')
+        result = verify_log(path, log.head_path)
+        assert not result.is_intact
+        assert result.n_entries == 3
+        assert result.first_broken_index == 3
+        assert "half-written" in result.detail
+
+    def test_the_command_line_reports_it(self, path, capsys) -> None:
+        _write(FileAuditLog(path), 3)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write('{"action":"comp')
+        assert main(["verify-audit", str(path)]) == 1
+        assert json.loads(capsys.readouterr().out)["intact"] is False
+
+    def test_the_command_line_changes_nothing(self, path, tmp_path) -> None:
+        _write(FileAuditLog(path), 3)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write('{"action":"comp')
+        before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+        main(["verify-audit", str(path)])
+        assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+    def test_a_restart_keeps_the_fragment_and_records_the_repair(self, path) -> None:
+        """An entry is acknowledged only once written, so this one never was."""
+        _write(FileAuditLog(path), 3)
+        fragment = b'{"action":"comp'
+        with path.open("ab") as handle:
+            handle.write(fragment)
+        log = FileAuditLog(path)
+        repair = log.query()[0]
+        assert repair.action == "audit_tail_repaired"
+        kept = path.parent / repair.parameters["fragment_file"]
+        assert kept.read_bytes() == fragment
+        assert log.verify().is_intact
+        assert log.verify().n_entries == 4
+
+    def test_an_acknowledged_entry_is_never_treated_as_a_torn_write(self, path) -> None:
+        _write(FileAuditLog(path), 3)
+        content = path.read_bytes()
+        path.write_bytes(content[:-20])
+        with pytest.raises(AuditIntegrityError):
+            FileAuditLog(path)
+        assert path.read_bytes() == content[:-20]
+
+    def test_a_complete_but_unreadable_last_line_still_stops_the_service(
+        self, path
+    ) -> None:
+        _write(FileAuditLog(path), 3)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write("not an entry\n")
+        with pytest.raises(AuditIntegrityError):
+            FileAuditLog(path)
+
+
+class TestRecentEntriesCanBeReached:
+    def test_newest_first(self, path) -> None:
+        log = FileAuditLog(path)
+        _write(log, 30)
+        assert [e.sequence for e in log.query(limit=3)] == [30, 29, 28]
+
+    def test_paging_reaches_every_entry_once(self, path) -> None:
+        log = FileAuditLog(path)
+        _write(log, 25)
+        seen: list[int] = []
+        before = None
+        while page := log.query(limit=10, before_sequence=before):
+            seen += [e.sequence for e in page]
+            before = page[-1].sequence
+        assert seen == list(range(25, 0, -1))
+
+    def test_dates_filter(self, path) -> None:
+        log = FileAuditLog(path)
+        _write(log, 10)
+        page = log.query(since=START + timedelta(hours=2), until=START + timedelta(hours=4))
+        assert [e.sequence for e in page] == [5, 4, 3]
+
+
+def test_the_format_of_an_entry_has_not_changed(path) -> None:
+    """Logs written before this change must still verify."""
+    _write(FileAuditLog(path), 1)
+    entry = json.loads(path.read_text(encoding="utf-8"))
+    assert sorted(entry) == [
+        "action",
+        "actor_id",
+        "actor_roles",
+        "case_reference",
+        "entry_hash",
+        "outcome",
+        "parameters",
+        "sequence",
+        "timestamp",
+    ]
+    assert path.read_text(encoding="utf-8") == canonical_json(entry) + "\n"
