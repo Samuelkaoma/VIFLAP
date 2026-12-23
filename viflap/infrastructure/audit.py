@@ -66,7 +66,13 @@ from typing import Any
 from viflap.application.ports import AuditRecord, ChainVerification
 from viflap.domain.errors import AuditIntegrityError
 
-__all__ = ["GENESIS", "FileAuditLog", "canonical_json", "verify_log"]
+__all__ = [
+    "GENESIS",
+    "UNREADABLE_ENTRY",
+    "FileAuditLog",
+    "canonical_json",
+    "verify_log",
+]
 
 #: Seed of the chain. A fixed, published value, so that the first entry's hash
 #: is verifiable by anyone rather than depending on a secret.
@@ -93,6 +99,9 @@ def canonical_json(payload: Mapping[str, Any]) -> str:
 #: Written when a log with entries is opened and nothing says where it should end.
 #: From then on its end cannot be vouched for, however many entries follow.
 _HEAD_MISSING = "audit_head_missing"
+
+#: Stands in, when the log is read, for a line that is not an entry.
+UNREADABLE_ENTRY = "unreadable_entry"
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,17 +147,44 @@ def _write_head(path: Path, head: _Head) -> None:
 
 
 def _entry_hash(previous_hash: str, body: Mapping[str, Any]) -> str:
-    return hashlib.sha256(
-        (previous_hash + canonical_json(body)).encode("utf-8")
-    ).hexdigest()
+    # Text that is not valid Unicode is escaped, so that a check of a damaged log
+    # reports the damage instead of failing on it.
+    text = previous_hash + canonical_json(body)
+    return hashlib.sha256(text.encode("utf-8", "backslashreplace")).hexdigest()
 
 
 def _parse(line: bytes) -> dict[str, Any]:
     """Parse one line, raising ``ValueError`` for anything that is not an entry."""
-    record = json.loads(line.decode("utf-8"))
+    try:
+        record = json.loads(line.decode("utf-8"))
+    except RecursionError as exc:
+        raise ValueError("nested too deeply") from exc
     if not isinstance(record, dict):
         raise ValueError("not an object")
     return record
+
+
+def _readable(value: object) -> str:
+    """Text that can be sent on, whatever a damaged log holds."""
+    return str(value).encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _as_record(payload: Mapping[str, Any], position: int) -> AuditRecord:
+    """Raises ``ValueError``, ``KeyError``, ``TypeError`` or ``AttributeError``."""
+    timestamp = datetime.fromisoformat(payload["timestamp"])
+    return AuditRecord(
+        timestamp=timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=UTC),
+        actor_id=_readable(payload["actor_id"]),
+        actor_roles=tuple(_readable(role) for role in payload.get("actor_roles", ())),
+        action=_readable(payload["action"]),
+        case_reference=_readable(payload["case_reference"]),
+        parameters={
+            _readable(key): _readable(value) if isinstance(value, str) else value
+            for key, value in payload.get("parameters", {}).items()
+        },
+        outcome=_readable(payload.get("outcome", "ok")),
+        sequence=position,
+    )
 
 
 def verify_log(path: Path, head_path: Path | None = None) -> ChainVerification:
@@ -169,10 +205,11 @@ def _verify_chain(
 ) -> ChainVerification:
     """Recompute the chain from the genesis value and compare its end with ``head``.
 
-    Reports the index of the first broken link rather than a bare boolean.
-    An oversight body investigating a breach needs to know *where* the chain
-    was altered: entries before that point are still trustworthy, and
-    narrowing the window is most of the investigation.
+    Reports the index of the first broken link rather than a bare boolean, so an
+    investigation knows where to start. The entries before that point are
+    consistent with each other. That does not show they are original: the
+    starting value is public, so whoever can write the file can rebuild all of
+    them. Only a copy or a head they could not reach can show more.
 
     ``max_bytes`` stops at the size the log had when the check began, so entries
     being appended meanwhile are not mistaken for damage.
@@ -290,15 +327,14 @@ class FileAuditLog:
     def __init__(self, path: Path | str, head_path: Path | str | None = None) -> None:
         """Open a log, creating it if it does not exist.
 
-        Raises
-        ------
-        AuditIntegrityError
-            If its last entry cannot be read, so nothing can follow it.
+        A damaged log still opens: one whose end was cut or cannot be read, or
+        whose head is unreadable or names an entry it does not carry. Whoever
+        investigates needs to read it and :meth:`verify` it. It takes no new
+        entries: :meth:`record` raises, so nothing that must be recorded can be
+        done.
 
-        A log that ends before its recorded head, or no longer carries the entry
-        the head names, still opens. Whoever investigates needs to read it and
-        :meth:`verify` it. It takes no new entries: :meth:`record` raises, so
-        nothing that must be recorded can be done.
+        Opening checks the end only. Damage further back is found by
+        :meth:`verify`, which reads the whole log.
         """
         self._path = Path(path)
         self._head_path = Path(head_path) if head_path else default_head_path(self._path)
@@ -307,10 +343,18 @@ class FileAuditLog:
         self._lock = threading.Lock()
         self._breach: AuditIntegrityError | None = None
 
-        head = _read_head(self._head_path)
+        head: _Head | None = None
+        try:
+            head = _read_head(self._head_path)
+        except AuditIntegrityError as exc:
+            self._breach = exc
         #: What the head file should hold: whatever was last read from it or put there.
         self._recorded_head = head
-        self._previous_hash, self._sequence, fragment = self._read_tail(head)
+        self._previous_hash, self._sequence, fragment = GENESIS, 0, b""
+        try:
+            self._previous_hash, self._sequence, fragment = self._read_tail(head)
+        except AuditIntegrityError as exc:
+            self._breach = exc
         if not self._takes_entries():
             return
         had_entries = self._sequence > 0
@@ -392,9 +436,8 @@ class FileAuditLog:
             return str(record["entry_hash"]), int(record["sequence"])
         except (KeyError, ValueError, TypeError) as exc:
             raise AuditIntegrityError(
-                "the audit log's final entry is unreadable; the chain head "
-                "cannot be established and appending would silently start a "
-                "second chain",
+                "an entry needed to continue the audit log is unreadable, and "
+                "appending would silently start a second chain",
                 path=str(self._path),
             ) from exc
 
@@ -565,12 +608,23 @@ class FileAuditLog:
         only one page. An audit log retained for seven years does not fit
         comfortably in memory, and a query that exhausts memory takes the
         auditing capability down with it.
+
+        A case filter also finds refused requests that only *claimed* that case.
+        An entry that cannot be read is returned in its place as
+        ``unreadable_entry``, whatever the filter, because nobody can say whether
+        it would have passed.
         """
         page: deque[AuditRecord] = deque(maxlen=limit)
         for record in self._iter_records():
             if before_sequence is not None and (record.sequence or 0) >= before_sequence:
                 break
-            if case_reference and record.case_reference != case_reference:
+            if record.action == UNREADABLE_ENTRY:
+                page.append(record)
+                continue
+            if case_reference and case_reference not in (
+                record.case_reference,
+                record.parameters.get("claimed_case"),
+            ):
                 continue
             if actor_id and record.actor_id != actor_id:
                 continue
@@ -585,20 +639,19 @@ class FileAuditLog:
         if not self._path.exists():
             return
         with self._path.open("rb") as handle:
-            for line in handle:
+            for index, line in enumerate(handle):
                 if not line.strip():
                     continue
                 try:
-                    payload = _parse(line)
-                except ValueError:
-                    continue
-                yield AuditRecord(
-                    timestamp=datetime.fromisoformat(payload["timestamp"]),
-                    actor_id=payload["actor_id"],
-                    actor_roles=tuple(payload.get("actor_roles", ())),
-                    action=payload["action"],
-                    case_reference=payload["case_reference"],
-                    parameters=payload.get("parameters", {}),
-                    outcome=payload.get("outcome", "ok"),
-                    sequence=payload.get("sequence"),
-                )
+                    yield _as_record(_parse(line), index + 1)
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    yield AuditRecord(
+                        timestamp=datetime.min.replace(tzinfo=UTC),
+                        actor_id="",
+                        actor_roles=(),
+                        action=UNREADABLE_ENTRY,
+                        case_reference="",
+                        parameters={"bytes": len(line)},
+                        outcome="unreadable",
+                        sequence=index + 1,
+                    )

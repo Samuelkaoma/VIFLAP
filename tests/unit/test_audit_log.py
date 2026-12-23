@@ -238,14 +238,66 @@ class TestADamagedTail:
             _write(FileAuditLog(path), 1)
         assert path.read_bytes() == content[:-20]
 
-    def test_a_complete_but_unreadable_last_line_still_stops_the_service(
-        self, path
+    @pytest.mark.parametrize("damage", ["last line", "line the head names", "head"])
+    def test_an_unreadable_log_opens_for_reading_and_takes_no_entries(
+        self, path, damage
     ) -> None:
-        _write(FileAuditLog(path), 3)
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write("not an entry\n")
+        log = FileAuditLog(path)
+        _write(log, 3)
+        if damage == "last line":
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write("not an entry\n")
+        elif damage == "head":
+            log.head_path.write_text("{", encoding="utf-8")
+        else:
+            lines = path.read_text(encoding="utf-8").splitlines()
+            path.write_text("\n".join([*lines[:2], "{}"]) + "\n", encoding="utf-8")
+        left = path.read_bytes()
+        reopened = FileAuditLog(path)
+        assert len(reopened.query()) >= 3
+        assert not reopened.verify().is_intact
         with pytest.raises(AuditIntegrityError):
-            FileAuditLog(path)
+            _write(reopened, 1)
+        assert path.read_bytes() == left
+
+
+class TestAForgedLogIsNotVouchedFor:
+    def test_the_command_does_not_call_forged_entries_trustworthy(
+        self, path, tmp_path, capsys
+    ) -> None:
+        _write(FileAuditLog(path), 5)
+        forged = FileAuditLog(tmp_path / "forged.jsonl")
+        _write(forged, 5, start=100)
+        path.write_bytes(forged.path.read_bytes())
+        assert main(["verify-audit", str(path)]) == 1
+        said = capsys.readouterr().err
+        assert "trustworthy" not in said
+        assert "consistent with each other" in said
+        assert "cannot show" in said
+
+
+class TestAMalformedEntryIsShown:
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "{}",
+            "garbage",
+            "[1]",
+            '{"timestamp": 5, "actor_id": "a", "action": "x", "case_reference": ""}',
+            '{"timestamp": "2026-01-01T00:00:00", "actor_id": "a", "action": "x", '
+            '"case_reference": "", "parameters": 7}',
+        ],
+    )
+    def test_in_its_place_and_whatever_the_filter(self, path, line) -> None:
+        log = FileAuditLog(path)
+        _write(log, 5)
+        lines = path.read_text(encoding="utf-8").splitlines()
+        lines[2] = line
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        assert [e.sequence for e in log.query()] == [5, 4, 3, 2, 1]
+        filtered = log.query(actor_id="actor-0", since=START)
+        assert [e.action for e in filtered] == ["unreadable_entry", "compare_incidents"]
+        assert [e.sequence for e in log.query(limit=2, before_sequence=4)] == [3, 2]
 
 
 class TestRecentEntriesCanBeReached:

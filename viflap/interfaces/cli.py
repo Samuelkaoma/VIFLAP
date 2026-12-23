@@ -53,10 +53,11 @@ def _verify_audit(arguments: argparse.Namespace) -> int:
 
     if not verification.is_intact:
         extent = (
-            f"Entries before index {verification.first_broken_index} remain "
-            f"trustworthy; entries from that point on cannot be relied upon."
-            if verification.first_broken_index is not None
-            else "Nothing in it can be relied upon until the head is restored."
+            f"The entries before index {verification.first_broken_index} are "
+            f"consistent with each other, but this check cannot show that they are "
+            f"original: whoever can write the file can rebuild them."
+            if verification.first_broken_index
+            else "This check supports nothing in it."
         )
         print(
             f"\nThe log does not verify. {extent} This is a matter for "
