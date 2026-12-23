@@ -16,8 +16,10 @@ among the development or enrolled ones.
 
 Real: the synthetic-speech check. Every enrolled recording passes through the
 trained detector first, and none of its training speakers are enrolled. It is a
-weak detector, with a mean error of 29% on kinds of synthesis it was not trained
-on, so it withholds some genuine recordings and would admit some synthetic ones.
+weak detector. Its mean equal error rate is 29% on kinds of synthesis left out of
+its training, and all of those were signal-processing vocoders. It has not been
+tested on neural voice cloning. How many synthetic recordings pass at the
+thresholds used here has not been measured either.
 
 A proxy: the material. It is read English passed through a model of a telephone
 channel, not telephone calls in a Zambian language.
@@ -68,8 +70,12 @@ from viflap.analysis.speaker.pipeline import SpeakerComparisonSystem
 from viflap.analysis.spoof.countermeasure import SpoofingCountermeasure
 from viflap.analysis.spoof.gate import ValidityGate
 from viflap.application.ports import AuditRecord, EvidenceBundle, IncidentRecord
-from viflap.domain.errors import AuditIntegrityError, ConfigurationError
-from viflap.domain.evidence import EvidenceStream
+from viflap.domain.errors import (
+    AuditIntegrityError,
+    ConfigurationError,
+    InsufficientDataError,
+)
+from viflap.domain.evidence import EvidenceStream, ValidityAssessment
 from viflap.domain.governance import CaseReference
 from viflap.domain.linkage import IncidentId
 from viflap.evaluation.splits import verify_disjoint
@@ -86,7 +92,8 @@ from viflap.interfaces.bootstrap import build_container
 NOTICE = (
     "Research prototype. The incidents are invented and the recordings are public "
     "readings in English, passed through a simulated telephone channel. Only the "
-    "acoustic stream has a trained model. Sign-in needs no password and protects "
+    "acoustic stream has a trained model. The synthetic-speech check is weak, and has "
+    "not been tested on neural voice cloning. Sign-in needs no password and protects "
     "nothing. Nothing here is evidence about any person."
 )
 
@@ -254,6 +261,18 @@ def undeployed_comparators() -> list[CalibratedStreamComparator]:
     ]
 
 
+def _checked(gate, recording) -> ValidityAssessment | None:
+    """The gate's verdict, or none where the recording is too short to judge.
+
+    With no verdict the acoustic stream is withheld, which is the safe outcome, and
+    one such recording does not stop the server.
+    """
+    try:
+        return gate.assess(recording.recording_id, recording.signal, recording.sample_rate)
+    except InsufficientDataError:
+        return None
+
+
 def enrol(container, embedded: Sequence[tuple], gate, case_reference: str) -> list[str]:
     """Enrol embedded recordings as incidents.
 
@@ -287,9 +306,7 @@ def enrol(container, embedded: Sequence[tuple], gate, case_reference: str) -> li
             EvidenceBundle(
                 incident_id=incident_id,
                 payloads={EvidenceStream.ACOUSTIC: embedding},
-                validity=gate.assess(
-                    recording.recording_id, recording.signal, recording.sample_rate
-                ),
+                validity=_checked(gate, recording),
                 metadata={"source_recording": recording.recording_id},
             )
         )
@@ -379,8 +396,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     enrolled = enrol(container, eval_embedded, gate, arguments.case_reference)
     verdicts = [
-        container.evidence.load(record.incident_id).validity.verdict.value
+        assessment.verdict.value if assessment is not None else "could not be checked"
         for record in container.incidents.list_enrolled()
+        for assessment in [container.evidence.load(record.incident_id).validity]
     ]
     print(
         f"enrolled {len(enrolled)} incidents: {enrolled[0]} .. {enrolled[-1]}\n"

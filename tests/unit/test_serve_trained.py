@@ -10,6 +10,7 @@ import pytest
 
 from scripts.experiment import DegradedRecording
 from scripts.serve_trained import (
+    NOTICE,
     build_parser,
     choose_enrolled,
     detector_speakers,
@@ -18,8 +19,13 @@ from scripts.serve_trained import (
     require_unseen,
 )
 from viflap.analysis.calibration.calibrators import LogisticCalibrator
-from viflap.domain.errors import ConfigurationError, InvalidEvidenceError
+from viflap.domain.errors import (
+    ConfigurationError,
+    InsufficientDataError,
+    InvalidEvidenceError,
+)
 from viflap.domain.evidence import EvidenceStream, ValidityAssessment, ValidityVerdict
+from viflap.domain.linkage import IncidentId
 from viflap.interfaces.bootstrap import build_demonstration_container
 
 
@@ -86,6 +92,23 @@ class TestEveryRecordingIsChecked:
             if record.incident_id.value in ids
         ]
         assert verdicts == [ValidityVerdict.ADMITTED, ValidityVerdict.INDETERMINATE]
+
+    def test_one_that_cannot_be_checked_is_enrolled_unchecked(self, tmp_path) -> None:
+        """Its voice evidence is then withheld. The server must still start."""
+
+        class Gate:
+            def assess(self, recording_id, signal, sample_rate):
+                raise InsufficientDataError("too little speech")
+
+        container = build_demonstration_container(tmp_path / "audit.jsonl")
+        recording = DegradedRecording(np.zeros(8), 8000, "1", "s", "r0", "c", "m")
+        (only,) = enrol(container, [(recording, object())], Gate(), "ZP-2025-01847")
+        assert container.evidence.load(IncidentId(only)).validity is None
+
+
+def test_the_notice_says_what_the_synthetic_speech_check_was_not_tested_on() -> None:
+    assert "voice cloning" in NOTICE
+    assert "not been tested" in NOTICE
 
 
 def test_the_fused_value_is_held_to_what_the_comparisons_support() -> None:
