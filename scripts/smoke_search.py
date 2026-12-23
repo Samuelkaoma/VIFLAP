@@ -16,7 +16,9 @@ import urllib.request
 from typing import Any
 
 
-def call(base: str, path: str, token: str = "", body: Any = None, post: bool = False) -> Any:
+def call(
+    base: str, path: str, token: str = "", body: Any = None, post: bool = False
+) -> Any:
     request = urllib.request.Request(
         base + path,
         data=json.dumps(body).encode() if body is not None else (b"" if post else None),
