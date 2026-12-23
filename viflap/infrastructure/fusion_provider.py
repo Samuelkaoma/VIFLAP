@@ -177,8 +177,14 @@ class FittedFusionProvider:
         self, log_lrs: Mapping[EvidenceStream, float], fused: float
     ) -> tuple[float, float]:
         """Interval on the fused log-LR, held to the same bounds as the value."""
-        lower, upper = self._unbounded_interval(log_lrs, fused)
-        return self._bounded(lower), self._bounded(upper)
+        # Only the widths are taken from the resampling. Where the model's own value
+        # was limited, the samples lie around that value and not around the reported
+        # one: clipping them would leave no width, and call the least certain values
+        # the most precise.
+        own = self.fuse_unbounded(log_lrs)
+        lower, upper = self._unbounded_interval(log_lrs, own)
+        below, above = max(own - lower, 0.0), max(upper - own, 0.0)
+        return self._bounded(fused - below), self._bounded(fused + above)
 
     def _unbounded_interval(
         self, log_lrs: Mapping[EvidenceStream, float], fused: float

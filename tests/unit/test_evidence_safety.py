@@ -167,6 +167,8 @@ class TestTheFusedValueRespectsItsBounds:
         lower, upper = provider.uncertainty_for(log_lrs, fused)
         bounds = provider.bounds
         assert bounds.lower_log_lr <= lower <= fused <= upper <= bounds.upper_log_lr
+        # A limited value is less certain than others, never perfectly precise.
+        assert upper - lower > 0.5
         # The raw output really was outside, so the clip is what is being tested.
         assert bounds.clips(provider.fuse_unbounded(log_lrs))
 
