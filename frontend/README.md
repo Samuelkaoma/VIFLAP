@@ -23,6 +23,21 @@ result resting on one stream is distinguished by a border treatment as well as
 by a written warning, because the requirement is that the two cases be visually
 distinguishable and that cannot depend on the reader having read the paragraph.
 
+**Candidates that could not be compared are listed, with the reasons.** They were
+not ruled out, and a page that left them out would imply that they were.
+
+**An undecided check is not a finding.** "Judged synthetic", "could not decide" and
+"never checked" have separate labels, and the first says that the detector can be
+wrong.
+
+**The odds before and after the evidence share one scale.** Even odds are marked on
+it and every result of a search is drawn on the same one, so a strong ratio that
+still leaves the link improbable looks like what it is.
+
+**Nothing is shown under the wrong question.** A new search clears the last answer.
+A lost connection, a refusal and a declined comparison each say what happened and
+what to do next.
+
 **Absent streams are listed with their reason.** A stream that silently
 disappears is indexed identically to one that was never attempted, and the
 difference matters: "the recording was judged synthetic" is a finding, "no
@@ -45,13 +60,29 @@ It does not offer a threshold control that filters results by default. Imposing
 a threshold inside the system pre-empts a judgement belonging to the
 investigator.
 
+## Motion
+
+Buttons give slightly when pressed, and a message fades in over 160 ms. Results do
+not move: a search is run many times a day, and a number that slides into place
+looks more persuasive than it is. Reduced-motion settings turn all of it off.
+
+## Signing in
+
+The interface shows whatever sign-in the service offers. The demonstration offers
+two invented people and no password. Where a service offers none, whoever runs it
+must sign people in before their requests arrive. The token is kept in memory only,
+so reloading the page signs out.
+
 ## Running it
 
 ```bash
-npm install
-npm run dev        # http://127.0.0.1:3000, expects the API on :8000
-npm test           # output-policy and formatting tests
+npm ci
+npm run dev        # http://127.0.0.1:3000, expects the service on port 8000
+npm test           # wording, formatting, components and the API client
 npm run typecheck  # strict TypeScript, no implicit any, no unchecked indexing
+npm run lint
 ```
 
-Set `VITE_VIFLAP_API` to point at a different API origin.
+The browser only ever calls the page's own address. The development server passes
+those calls on to `VIFLAP_API_TARGET`, which defaults to `http://127.0.0.1:8000`.
+A deployment should serve the built files and the service from one address.

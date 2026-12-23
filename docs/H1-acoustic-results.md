@@ -3,6 +3,18 @@
 **Status: first empirical result. Superseded numbers must not be quoted from
 earlier drafts of this file.**
 
+> **What "supported" means in this document. Added 23 December 2026.**
+>
+> The proposal states H1 about *AMR-NB-coded telephony audio* and trials *in the
+> target language population*. Nothing here uses either. The speech is read English
+> from LibriSpeech and the channel is a parametric model of the coder, which §20
+> found to differ from the real one in kind as well as in degree.
+>
+> So wherever a table, a heading or a sentence below says a cell is "supported" or
+> "falsified", read: **the H1 threshold was, or was not, met on this proxy.** H1 as
+> the proposal states it has not been tested and remains open. No figure has been
+> changed. Only the meaning of the label is corrected.
+
 This reports the first numbers VIFLAP has produced from real human speech. Every
 figure previously associated with this codebase came from synthetic signals
 constructed inside test scripts, and proved only that the code computes what it
@@ -3071,7 +3083,7 @@ it.
 
 ---
 
-## 22. A borrowed extractor, and the first supported cells in this document
+## 22. A borrowed extractor, and the first cells to meet the H1 threshold on this proxy
 
 §12 ended with a specific instruction: **not "train an x-vector extractor" — borrow
 one**, because the gap against a published forensic system was produced by ~6,000
@@ -3834,7 +3846,7 @@ channel, does not reach this policy's admit threshold.
 
 ---
 
-## 25. The corpus was still the constraint: 562 speakers, and the i-vector system reaches supported on its own
+## 25. The corpus was still the constraint: 562 speakers, and the i-vector system meets the threshold on its own
 
 §9 established that speaker count binds by moving from 125 to 306 and improving
 five of six cells. §22 then showed the same mechanism operating in the extractor,
@@ -3950,7 +3962,7 @@ durations, matching §9's standalone table so the two can be read side by side.
 
 ---
 
-## 26. Both axes at once: H1 supported in every cell, including five seconds
+## 26. Both axes at once: the H1 threshold met on this proxy in every cell, including five seconds
 
 §22 changed the extractor with the back-end fixed at 306 speakers. §25 changed
 the back-end with the extractor fixed. Neither had been done together, and there
