@@ -48,7 +48,7 @@ function outage(status: number, message: string): ApiRefusal {
     error_type: 'TransportError',
     message,
     context: {},
-    remedy: 'Check that the service is running, then try again. Nothing was changed.',
+    remedy: 'Check that the service is running, then try again. This page cannot tell whether the request was recorded.',
   });
 }
 

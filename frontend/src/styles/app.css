@@ -49,7 +49,7 @@ h1, h2, h3, h4 { line-height: 1.25; text-wrap: balance; }
 p { max-width: 68ch; text-wrap: pretty; }
 
 :focus-visible { outline: 3px solid var(--same); outline-offset: 2px; }
-[data-focus-target]:focus { outline: none; }
+[data-focus-target]:focus, main:focus { outline: none; }
 
 .visually-hidden {
   position: absolute;

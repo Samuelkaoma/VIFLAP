@@ -7,7 +7,7 @@
  * once at sign-in is forgotten by the first result.
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { ApiRefusal } from './api/request';
 import { ServiceClient } from './api/service';
@@ -46,6 +46,16 @@ export const App: React.FC = () => {
   const [expired, setExpired] = useState(false);
   const [busy, setBusy] = useState(false);
   const [screen, setScreen] = useState<Screen>('search');
+
+  // The button that was pressed is gone after signing in, out or expiring. Without
+  // this, a keyboard user is sent back to the top of the page and told nothing.
+  const main = useRef<HTMLElement>(null);
+  const wasSignedIn = useRef(false);
+  useEffect(() => {
+    const isSignedIn = signedIn !== null;
+    if (wasSignedIn.current !== isSignedIn) main.current?.focus();
+    wasSignedIn.current = isSignedIn;
+  }, [signedIn]);
 
   const connect = useCallback(async () => {
     setRefusal(null);
@@ -157,7 +167,7 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      <main id="main" className="page">
+      <main id="main" className="page" ref={main} tabIndex={-1}>
         {!service && !refusal && <Waiting label="Connecting to the service" />}
         {!service && refusal && (
           <RefusalNotice refusal={refusal} onRetry={() => void connect()} />
