@@ -28,23 +28,59 @@ from typing import TYPE_CHECKING
 
 from viflap.application.comparison import CompareIncidents
 from viflap.application.ingestion import IngestIncident
-from viflap.application.ports import EvidenceBundle, StreamComparator, ValidityAssessor
+from viflap.application.ports import (
+    AuditRecord,
+    CaseRegister,
+    EvidenceBundle,
+    IncidentRecord,
+    StreamComparator,
+    ValidityAssessor,
+)
 from viflap.application.search import SearchDatabase
 from viflap.domain.errors import ConfigurationError
 from viflap.domain.evidence import EvidenceStream
+from viflap.domain.governance import CaseReference
+from viflap.domain.linkage import IncidentId
 from viflap.infrastructure.audit import FileAuditLog
 from viflap.infrastructure.clock import SystemClock
 from viflap.infrastructure.fusion_provider import FittedFusionProvider
 from viflap.infrastructure.memory_repositories import InMemoryStore, InMemoryUnitOfWork
 from viflap.interfaces.api.dependencies import (
     ApplicationContainer,
-    HeaderPrincipalResolver,
+    Deployment,
+    PrincipalResolver,
 )
+from viflap.interfaces.api.identity import DemonstrationIdentities
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
 
-__all__ = ["build_container", "build_demonstration_app", "build_demonstration_container"]
+__all__ = [
+    "DEMONSTRATION_CASE",
+    "build_container",
+    "build_demonstration_app",
+    "build_demonstration_container",
+]
+
+#: An invented complaint, and the only one the demonstration knows.
+DEMONSTRATION_CASE = "DEMO-2026-0001"
+
+DEMONSTRATION_NOTICE = (
+    "Demonstration. The incidents are invented and no trained models are loaded, "
+    "so every comparison is declined and no evidence values are shown. Sign-in "
+    "needs no password and protects nothing."
+)
+
+#: Invented incidents. The words are all there is: no recording, transcript or
+#: transaction stands behind them.
+DEMONSTRATION_INCIDENTS = (
+    "Caller said a relative was in hospital and needed money",
+    "Caller asked for a mobile money PIN to reverse a payment",
+    "Caller offered a prize and asked for a release fee",
+    "Caller said a parcel was held and a fee was due",
+    "Caller posed as a bank and asked for a one-time code",
+    "Caller said a payment was sent by mistake and wanted it back",
+)
 
 #: Where the demonstration writes its audit chain unless VIFLAP_AUDIT_LOG says
 #: otherwise. The container image sets it to a path on the mounted volume.
@@ -58,6 +94,10 @@ def build_container(
     extractors: Mapping[EvidenceStream, object] | None = None,
     store: InMemoryStore | None = None,
     validity_assessor: ValidityAssessor | None = None,
+    principals: PrincipalResolver | None = None,
+    cases: CaseRegister | None = None,
+    deployment: Deployment | None = None,
+    audit_head_path: Path | str | None = None,
 ) -> ApplicationContainer:
     """Assemble a container from trained components.
 
@@ -70,6 +110,9 @@ def build_container(
         instead. Likewise if acoustic evidence would be enrolled with nothing to
         check the recordings for synthetic speech: every comparison would
         withhold it, and nobody would learn why until the first query.
+
+        Likewise if nobody said how callers are recognised. There is no default,
+        because the only thing to default to is believing whatever they type.
     """
     if not comparators:
         raise ConfigurationError(
@@ -85,8 +128,14 @@ def build_container(
             streams=gated,
         )
 
+    if principals is None:
+        raise ConfigurationError(
+            "no way of establishing who is calling was supplied; pass a "
+            "SignedIdentityResolver"
+        )
+
     unit_of_work = InMemoryUnitOfWork(store)
-    audit = FileAuditLog(audit_path)
+    audit = FileAuditLog(audit_path, audit_head_path)
     clock = SystemClock()
 
     compare = CompareIncidents(
@@ -119,11 +168,15 @@ def build_container(
         evidence=unit_of_work.evidence,
         audit=audit,
         clock=clock,
-        principals=HeaderPrincipalResolver(),
+        principals=principals,
+        cases=cases,
+        deployment=deployment or Deployment(),
     )
 
 
-def build_demonstration_container(audit_path: Path | str) -> ApplicationContainer:
+def build_demonstration_container(
+    audit_path: Path | str, audit_head_path: Path | str | None = None
+) -> ApplicationContainer:
     """Assemble a container with untrained models, for interface work only.
 
     Produces a system that runs and answers, and whose every answer is an
@@ -152,14 +205,75 @@ def build_demonstration_container(audit_path: Path | str) -> ApplicationContaine
             return bool(pattern)
 
     fusion = _UnfittedFusion(LinearLogisticFusion())
-    return build_container(comparators, fusion, audit_path, extractors={})
+    identities = DemonstrationIdentities()
+    container = build_container(
+        comparators,
+        fusion,
+        audit_path,
+        store=_demonstration_store(),
+        principals=identities,
+        audit_head_path=audit_head_path,
+        deployment=Deployment(
+            mode="demonstration",
+            notice=DEMONSTRATION_NOTICE,
+            sign_in=identities,
+            example_case_reference=DEMONSTRATION_CASE,
+            example_incidents=tuple(
+                _demonstration_id(index) for index in range(len(DEMONSTRATION_INCIDENTS))
+            ),
+        ),
+    )
+    container.audit.record(
+        AuditRecord(
+            timestamp=container.clock.now(),
+            actor_id="demonstration",
+            actor_roles=(),
+            action="load_demonstration",
+            case_reference=DEMONSTRATION_CASE,
+            parameters={"incidents": len(DEMONSTRATION_INCIDENTS)},
+        )
+    )
+    return container
+
+
+def _demonstration_id(index: int) -> str:
+    return f"DEMO-2026-{index + 1:05d}"
+
+
+def _demonstration_store() -> InMemoryStore:
+    """Invented incidents, so there is something to search.
+
+    Each stream holds a label rather than data. The labels are never scored,
+    because the untrained models refuse first; they are there so that each stream
+    reports the true reason it is absent, which is the model and not the data.
+    """
+    store = InMemoryStore()
+    now = SystemClock().now()
+    for index, description in enumerate(DEMONSTRATION_INCIDENTS):
+        incident_id = IncidentId(_demonstration_id(index))
+        metadata = {"demonstration": True, "description": description}
+        store.incidents[incident_id.value] = IncidentRecord(
+            incident_id=incident_id,
+            case_reference=CaseReference(DEMONSTRATION_CASE),
+            enrolled_at=now,
+            enrolled_by="demonstration",
+            metadata=metadata,
+        )
+        store.evidence[incident_id.value] = EvidenceBundle(
+            incident_id=incident_id,
+            payloads=dict.fromkeys(EvidenceStream.ordered(), "placeholder, not data"),
+            validity=None,
+            metadata=metadata,
+        )
+    return store
 
 
 def build_demonstration_app() -> FastAPI:
     """The demonstration as an ASGI application, for ``uvicorn --factory``.
 
     uvicorn calls a factory with no arguments and serves what it returns, so
-    this takes the audit path from ``VIFLAP_AUDIT_LOG`` and wraps the
+    this takes the audit path from ``VIFLAP_AUDIT_LOG``, and the path of the
+    record of where it ends from ``VIFLAP_AUDIT_HEAD``, and wraps the
     container in the API. Pointing uvicorn at
     :func:`build_demonstration_container` directly cannot work: it needs an
     audit path and returns a container, not an application.
@@ -167,4 +281,5 @@ def build_demonstration_app() -> FastAPI:
     from viflap.interfaces.api.app import create_app
 
     audit_path = os.environ.get("VIFLAP_AUDIT_LOG", DEFAULT_DEMONSTRATION_AUDIT_LOG)
-    return create_app(build_demonstration_container(audit_path))
+    head_path = os.environ.get("VIFLAP_AUDIT_HEAD") or None
+    return create_app(build_demonstration_container(audit_path, head_path))

@@ -31,9 +31,14 @@ What this use case does about it
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
-from viflap.application.comparison import CompareIncidents, ComparisonRequest
+from viflap.application.comparison import (
+    CompareIncidents,
+    ComparisonRequest,
+    NoContributingStreamError,
+)
 from viflap.application.ports import (
     AuditRecord,
     AuditSink,
@@ -45,12 +50,14 @@ from viflap.domain.errors import (
     EntityNotFoundError,
     InsufficientDataError,
     InvalidEvidenceError,
+    ViflapError,
 )
+from viflap.domain.evidence import EvidenceStream, StreamOutcome
 from viflap.domain.governance import Authority, CaseReference, Principal
 from viflap.domain.hypotheses import PriorOdds, SearchMode
 from viflap.domain.linkage import ComparisonResult, IncidentId, IncidentPair
 
-__all__ = ["SearchDatabase", "SearchRequest", "SearchResults"]
+__all__ = ["DeclinedCandidate", "SearchDatabase", "SearchRequest", "SearchResults"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +99,15 @@ class SearchRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class DeclinedCandidate:
+    """A candidate with no result, and why each stream had nothing to say."""
+
+    incident_id: IncidentId
+    reason: str
+    outcomes: Mapping[EvidenceStream, StreamOutcome]
+
+
+@dataclass(frozen=True, slots=True)
 class SearchResults:
     """Ranked candidates, with the context that makes them interpretable."""
 
@@ -106,6 +122,14 @@ class SearchResults:
 
     prior: PriorOdds
     searched_at: str
+    declined: tuple[DeclinedCandidate, ...] = ()
+    """The declined candidates themselves, up to the requested number of
+    results. ``n_declined`` is always the full count."""
+
+    @property
+    def n_candidates_considered(self) -> int:
+        """Every candidate the search looked at, whether or not it could compare it."""
+        return self.n_candidates_compared + self.n_declined
 
     @property
     def is_empty(self) -> bool:
@@ -119,8 +143,9 @@ class SearchResults:
         """
         top = self.results[0] if self.results else None
         lines = [
-            f"This search compared the probe incident against "
-            f"{self.n_candidates_compared:,} enrolled candidates. The prior odds "
+            f"This search considered {self.n_candidates_considered:,} enrolled "
+            f"candidates and could compare the probe incident with "
+            f"{self.n_candidates_compared:,} of them. The prior odds "
             f"applied to each were {self.prior.log_odds} "
             f"({self.prior.justification})."
         ]
@@ -178,16 +203,23 @@ class SearchDatabase:
         request.requested_by.require(Authority.QUERY)
 
         if not self._incidents.exists(request.probe):
-            self._record(request, outcome="failed: probe not enrolled", extra={})
-            raise EntityNotFoundError(
-                "the probe incident is not enrolled", incident=request.probe.value
+            raise self._refused(
+                request,
+                "failed: probe not enrolled",
+                EntityNotFoundError(
+                    "the probe incident is not enrolled", incident=request.probe.value
+                ),
             )
 
         population = self._incidents.count()
         if population < 2:
-            raise InsufficientDataError(
-                "a database search requires at least two enrolled incidents",
-                enrolled=population,
+            raise self._refused(
+                request,
+                "declined: fewer than two enrolled incidents",
+                InsufficientDataError(
+                    "a database search requires at least two enrolled incidents",
+                    enrolled=population,
+                ),
             )
 
         prior = self._build_prior(request, population)
@@ -195,12 +227,12 @@ class SearchDatabase:
 
         results: list[ComparisonResult] = []
         compared = 0
-        declined = 0
+        n_declined = 0
+        declined: list[DeclinedCandidate] = []
 
         for candidate in self._incidents.list_enrolled():
             if candidate.incident_id == request.probe:
                 continue
-            compared += 1
             try:
                 bundle = self._evidence.load(candidate.incident_id)
                 comparison_request = ComparisonRequest(
@@ -215,11 +247,24 @@ class SearchDatabase:
                 results.append(
                     self._comparison.execute(comparison_request, probe_bundle, bundle)
                 )
-            except (InsufficientDataError, EntityNotFoundError):
+                compared += 1
+            except (InsufficientDataError, EntityNotFoundError) as exc:
                 # A candidate sharing no evidence stream with the probe is not a
                 # candidate that was ruled out. Counting it separately keeps the
                 # two apart in the report.
-                declined += 1
+                n_declined += 1
+                if len(declined) < request.max_results:
+                    declined.append(
+                        DeclinedCandidate(
+                            incident_id=candidate.incident_id,
+                            reason=exc.message,
+                            outcomes=(
+                                exc.outcomes
+                                if isinstance(exc, NoContributingStreamError)
+                                else {}
+                            ),
+                        )
+                    )
 
         # Ranked by posterior, not by likelihood ratio. Under a single prior the
         # two orderings coincide, but ranking by the posterior is what keeps the
@@ -232,7 +277,7 @@ class SearchDatabase:
             outcome="ok",
             extra={
                 "n_candidates_compared": compared,
-                "n_declined": declined,
+                "n_declined": n_declined,
                 "n_returned": len(top),
                 "population_size": population,
                 "prior_log_odds": round(prior.log_odds.value, 6),
@@ -244,10 +289,19 @@ class SearchDatabase:
             probe=request.probe,
             results=top,
             n_candidates_compared=compared,
-            n_declined=declined,
+            n_declined=n_declined,
+            declined=tuple(declined),
             prior=prior,
             searched_at=self._clock.now().isoformat(),
         )
+
+    def _refused(
+        self, request: SearchRequest, outcome: str, error: ViflapError
+    ) -> ViflapError:
+        """Record a refusal and hand back the error to raise."""
+        self._record(request, outcome=outcome, extra={})
+        error.audited = True
+        return error
 
     def _build_prior(self, request: SearchRequest, population: int) -> PriorOdds:
         """Derive the prior from the actual population, or from a stated restriction.

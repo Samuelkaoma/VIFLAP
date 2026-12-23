@@ -33,6 +33,7 @@ from viflap.domain.governance import CaseReference
 from viflap.domain.linkage import ComparisonResult, IncidentId
 
 __all__ = [
+    "EnrolledCaseRegister",
     "InMemoryComparisonResultRepository",
     "InMemoryEvidenceRepository",
     "InMemoryIncidentRepository",
@@ -114,6 +115,25 @@ class InMemoryIncidentRepository:
     def discard(self) -> None:
         self._staged_adds.clear()
         self._staged_deletes.clear()
+
+
+class EnrolledCaseRegister:
+    """Treats a complaint as filed only if an incident was enrolled under it.
+
+    The narrowest answer available without a link to an agency's own register,
+    and it fails closed: an invented reference is unknown because nobody with
+    enrolment authority ever used it. A deployment with a real register should
+    supply an adapter for that instead.
+    """
+
+    def __init__(self, incidents: IncidentRepository) -> None:
+        self._incidents = incidents
+
+    def contains(self, case_reference: CaseReference) -> bool:
+        return any(
+            record.case_reference == case_reference
+            for record in self._incidents.list_enrolled()
+        )
 
 
 class InMemoryEvidenceRepository:

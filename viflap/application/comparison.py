@@ -37,6 +37,7 @@ from viflap.domain.errors import (
     InsufficientDataError,
     ModelNotTrainedError,
     StreamUnavailableError,
+    ViflapError,
 )
 from viflap.domain.evidence import (
     AbsenceReason,
@@ -56,7 +57,22 @@ from viflap.domain.linkage import (
 )
 from viflap.domain.values import LogLikelihoodRatio, UncertaintyInterval
 
-__all__ = ["CompareIncidents", "ComparisonRequest"]
+__all__ = ["CompareIncidents", "ComparisonRequest", "NoContributingStreamError"]
+
+
+class NoContributingStreamError(InsufficientDataError):
+    """No stream had evidence for this pair.
+
+    Carries each stream's own reason. Without them the reader learns only that
+    the system declined, and cannot tell an unfitted model from an excluded
+    recording.
+    """
+
+    def __init__(
+        self, message: str, outcomes: Mapping[EvidenceStream, StreamOutcome]
+    ) -> None:
+        super().__init__(message, absent=sorted(stream.value for stream in outcomes))
+        self.outcomes = dict(outcomes)
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +148,8 @@ class CompareIncidents:
             result = self._fuse(request, outcomes, first, second)
         except Exception as exc:
             self._record(request, outcome=f"failed: {type(exc).__name__}", extra={})
+            if isinstance(exc, ViflapError):
+                exc.audited = True
             raise
 
         self._record(
@@ -291,11 +309,11 @@ class CompareIncidents:
         }
 
         if not contributing:
-            raise InsufficientDataError(
+            raise NoContributingStreamError(
                 "no evidence stream produced a result for this pair; the system "
                 "declines rather than reporting a neutral likelihood ratio, "
                 "which would be indistinguishable from a finding of no support",
-                absent=sorted(stream.value for stream in outcomes),
+                outcomes,
             )
 
         log_lrs = {

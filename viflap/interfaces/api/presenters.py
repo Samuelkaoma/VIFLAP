@@ -9,19 +9,26 @@ the omission would be invisible in review because both would look complete.
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 
 from viflap.application.search import SearchResults
-from viflap.domain.evidence import EvidenceStream, StreamAbsent, StreamEvidence
+from viflap.domain.evidence import (
+    EvidenceStream,
+    StreamAbsent,
+    StreamEvidence,
+    StreamOutcome,
+)
 from viflap.domain.hypotheses import PriorOdds
 from viflap.domain.linkage import ComparisonResult
 from viflap.interfaces.api.schemas import (
     ComparisonResponse,
+    DeclinedCandidateResponse,
     PriorContext,
     SearchResponse,
     StreamContribution,
 )
 
-__all__ = ["present_comparison", "present_prior", "present_search"]
+__all__ = ["present_comparison", "present_prior", "present_search", "present_streams"]
 
 _LN10 = math.log(10.0)
 
@@ -37,13 +44,13 @@ def present_prior(prior: PriorOdds) -> PriorContext:
     )
 
 
-def present_comparison(result: ComparisonResult) -> ComparisonResponse:
-    """Render a comparison result, with nothing load-bearing left out."""
+def present_streams(
+    outcomes: Mapping[EvidenceStream, StreamOutcome],
+) -> list[StreamContribution]:
+    """Every stream that was tried, in a fixed order, with its value or its reason."""
     streams: list[StreamContribution] = []
     for stream in EvidenceStream.ordered():
-        outcome = result.outcomes.get(stream)
-        if outcome is None:
-            continue
+        outcome = outcomes.get(stream)
         if isinstance(outcome, StreamEvidence):
             streams.append(
                 StreamContribution(
@@ -69,7 +76,11 @@ def present_comparison(result: ComparisonResult) -> ComparisonResponse:
                     absence_detail=outcome.detail,
                 )
             )
+    return streams
 
+
+def present_comparison(result: ComparisonResult) -> ComparisonResponse:
+    """Render a comparison result, with nothing load-bearing left out."""
     probability_bounds = result.posterior.probability_interval
     inflation = (
         result.overstatement.exaggeration_log10
@@ -99,7 +110,7 @@ def present_comparison(result: ComparisonResult) -> ComparisonResponse:
         posterior_probability_upper=(
             probability_bounds[1].value if probability_bounds else None
         ),
-        streams=streams,
+        streams=present_streams(result.outcomes),
         contributing_stream_count=result.contributing_stream_count,
         rests_on_single_stream=result.rests_on_single_stream,
         acoustic_excluded_by_validity_gate=result.acoustic_was_excluded,
@@ -117,6 +128,15 @@ def present_search(results: SearchResults, case_reference: str) -> SearchRespons
         probe_incident_id=results.probe.value,
         case_reference=case_reference,
         results=[present_comparison(item) for item in results.results],
+        declined=[
+            DeclinedCandidateResponse(
+                incident_id=item.incident_id.value,
+                reason=item.reason,
+                streams=present_streams(item.outcomes),
+            )
+            for item in results.declined
+        ],
+        n_candidates_considered=results.n_candidates_considered,
         n_candidates_compared=results.n_candidates_compared,
         n_declined=results.n_declined,
         prior=present_prior(results.prior),

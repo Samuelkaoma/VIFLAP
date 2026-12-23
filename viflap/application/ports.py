@@ -30,6 +30,7 @@ from viflap.domain.linkage import ComparisonResult, IncidentId
 __all__ = [
     "AuditRecord",
     "AuditSink",
+    "CaseRegister",
     "ChainVerification",
     "Clock",
     "ComparisonResultRepository",
@@ -188,6 +189,17 @@ class IncidentRecord:
     enrolled_at: datetime
     enrolled_by: str
     metadata: Mapping[str, Any] = field(default_factory=dict)
+
+
+@runtime_checkable
+class CaseRegister(Protocol):
+    """Knows which complaints have actually been filed.
+
+    A well-formed reference shows only that the caller knows the format. This is
+    what separates a filed complaint from a string shaped like one.
+    """
+
+    def contains(self, case_reference: CaseReference) -> bool: ...
 
 
 @runtime_checkable
