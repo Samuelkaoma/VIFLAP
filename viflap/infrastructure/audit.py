@@ -291,13 +291,16 @@ class FileAuditLog:
 
         head = _read_head(self._head_path)
         self._previous_hash, self._sequence, fragment = self._read_tail(head)
-        if self._breach is not None:
+        if not self._takes_entries():
             return
         had_entries = self._sequence > 0
         if fragment:
             self._set_fragment_aside(fragment)
         if had_entries and head is None:
             self._record_own("audit_head_missing", {"entries_found": self._sequence})
+
+    def _takes_entries(self) -> bool:
+        return self._breach is None
 
     @property
     def head_path(self) -> Path:
