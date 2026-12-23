@@ -12,8 +12,24 @@ from datetime import UTC, datetime
 import numpy as np
 import pytest
 
+from viflap.domain.evidence import ValidityAssessment, ValidityVerdict
 from viflap.domain.governance import AnalystRole, CaseReference, Principal
 from viflap.infrastructure.clock import FixedClock
+
+
+class AdmittingAssessor:
+    """A synthetic-speech check that admits everything, for tests about the rest.
+
+    Acoustic evidence is withheld from any recording that was never checked, so
+    a test that needs the acoustic stream has to enrol through a check.
+    """
+
+    detector_id = "admits-everything-test-double"
+
+    def assess(self, recording_id: str, audio, sample_rate: int) -> ValidityAssessment:
+        return ValidityAssessment(
+            recording_id, ValidityVerdict.ADMITTED, 9.0, 2.3, self.detector_id
+        )
 
 
 @pytest.fixture

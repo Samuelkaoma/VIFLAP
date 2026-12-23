@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tests.conftest import AdmittingAssessor
 from viflap.analysis.calibration.calibrators import LogisticCalibrator
 from viflap.analysis.fusion.base import FusionObservation, FusionTrainingSet
 from viflap.analysis.fusion.models import GaussianLatentFusion
@@ -85,8 +86,10 @@ def _fitted_fusion() -> FittedFusionProvider:
                 (0.8 + 0.1 * index) * ((1.4 if same else -1.4) + error) * 2.0
             )
         observations.append(FusionObservation(values, same, group_id="g"))
-    return FittedFusionProvider(
-        GaussianLatentFusion().fit(FusionTrainingSet(observations)),
+    training = FusionTrainingSet(observations)
+    return FittedFusionProvider.from_training(
+        GaussianLatentFusion().fit(training),
+        training,
         stream_spreads=dict.fromkeys(STREAMS, 0.8),
     )
 
@@ -115,6 +118,7 @@ def system(tmp_path: Path, clock):
         unit_of_work=unit_of_work,
         audit=audit,
         clock=clock,
+        validity_assessor=AdmittingAssessor(),
     )
     return {
         "uow": unit_of_work,
@@ -143,6 +147,9 @@ def enrolled(system, case_reference, enrolment_officer):
                     incident_id=incident_id,
                     case_reference=case_reference,
                     submitted_by=enrolment_officer,
+                    audio=np.zeros(8),
+                    sample_rate=8000,
+                    recording_id=f"REC-{actor}-{repetition}",
                     metadata={"signatures": signatures, "actor": actor},
                 )
             )
@@ -230,6 +237,7 @@ class TestComparison:
         partial = EvidenceBundle(
             incident_id=second,
             payloads={EvidenceStream.ACOUSTIC: full.payload(EvidenceStream.ACOUSTIC)},
+            validity=full.validity,
         )
         result = system["compare"].execute(
             ComparisonRequest(

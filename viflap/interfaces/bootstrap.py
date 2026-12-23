@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING
 
 from viflap.application.comparison import CompareIncidents
 from viflap.application.ingestion import IngestIncident
-from viflap.application.ports import EvidenceBundle, StreamComparator
+from viflap.application.ports import EvidenceBundle, StreamComparator, ValidityAssessor
 from viflap.application.search import SearchDatabase
 from viflap.domain.errors import ConfigurationError
 from viflap.domain.evidence import EvidenceStream
@@ -57,6 +57,7 @@ def build_container(
     audit_path: Path | str,
     extractors: Mapping[EvidenceStream, object] | None = None,
     store: InMemoryStore | None = None,
+    validity_assessor: ValidityAssessor | None = None,
 ) -> ApplicationContainer:
     """Assemble a container from trained components.
 
@@ -66,12 +67,22 @@ def build_container(
         If no comparator is supplied. A deployment with no evidence streams
         would start, accept queries, and decline every one — which looks like a
         data problem and is a configuration problem, so it fails at startup
-        instead.
+        instead. Likewise if acoustic evidence would be enrolled with nothing to
+        check the recordings for synthetic speech: every comparison would
+        withhold it, and nobody would learn why until the first query.
     """
     if not comparators:
         raise ConfigurationError(
             "no stream comparators were supplied; the deployment would accept "
             "queries and decline every one"
+        )
+
+    gated = [stream.value for stream in extractors or {} if stream.is_gated_by_validity]
+    if gated and validity_assessor is None:
+        raise ConfigurationError(
+            "acoustic evidence would be enrolled with nothing to check recordings "
+            "for synthetic speech; supply a validity assessor",
+            streams=gated,
         )
 
     unit_of_work = InMemoryUnitOfWork(store)
@@ -94,6 +105,7 @@ def build_container(
             unit_of_work=unit_of_work,
             audit=audit,
             clock=clock,
+            validity_assessor=validity_assessor,
         )
         if extractors is not None
         else None

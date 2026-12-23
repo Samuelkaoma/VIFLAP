@@ -161,6 +161,13 @@ class IngestIncident:
                         "withheld pending assessment by a person."
                     )
 
+            if request.audio is not None and self._validity is None:
+                warnings.append(
+                    "The recording was not checked for synthetic speech, because "
+                    "no detector is configured. Its acoustic evidence will be "
+                    "withheld from every comparison."
+                )
+
             for stream, extractor in self._extractors.items():
                 try:
                     payload = extractor(request)

@@ -149,7 +149,17 @@ class FusionProvider(Protocol):
     @property
     def model_id(self) -> str: ...
 
-    def fuse(self, log_lrs: Mapping[EvidenceStream, float]) -> float: ...
+    def fuse(self, log_lrs: Mapping[EvidenceStream, float]) -> float:
+        """The fused log-LR, held to what the validation data support."""
+        ...
+
+    def fuse_unbounded(self, log_lrs: Mapping[EvidenceStream, float]) -> float:
+        """The model's raw output. For measuring dependence, never for reporting."""
+        ...
+
+    def notes_for(self, log_lrs: Mapping[EvidenceStream, float]) -> tuple[str, ...]:
+        """What a reader must know about how this fused value was produced."""
+        ...
 
     def fuse_naive(self, log_lrs: Mapping[EvidenceStream, float]) -> float:
         """Naive summation, for measuring what independence would have added."""

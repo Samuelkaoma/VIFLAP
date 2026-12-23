@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.conftest import AdmittingAssessor
 from viflap.analysis.calibration.calibrators import LogisticCalibrator
 from viflap.analysis.fusion.base import FusionObservation, FusionTrainingSet
 from viflap.analysis.fusion.models import GaussianLatentFusion
@@ -68,8 +69,10 @@ def _fusion() -> FittedFusionProvider:
             for stream in STREAMS
         }
         observations.append(FusionObservation(values, same, group_id="g"))
-    return FittedFusionProvider(
-        GaussianLatentFusion().fit(FusionTrainingSet(observations)),
+    training = FusionTrainingSet(observations)
+    return FittedFusionProvider.from_training(
+        GaussianLatentFusion().fit(training),
+        training,
         stream_spreads=dict.fromkeys(STREAMS, 0.8),
     )
 
@@ -95,6 +98,7 @@ def client(tmp_path: Path, clock) -> TestClient:
         unit_of_work=unit_of_work,
         audit=audit,
         clock=clock,
+        validity_assessor=AdmittingAssessor(),
     )
 
     officer = Principal("enrol-1", frozenset({AnalystRole.ENROLMENT_OFFICER}))
@@ -109,6 +113,9 @@ def client(tmp_path: Path, clock) -> TestClient:
                     ).IncidentId(f"ZP-2025-{actor:02d}{repetition:03d}"),
                     case_reference=case,
                     submitted_by=officer,
+                    audio=np.zeros(8),
+                    sample_rate=8000,
+                    recording_id=f"REC-{actor}-{repetition}",
                     metadata={
                         "signatures": [
                             float(actor * 3.0 + gen.normal(0.0, 0.3)) for _ in STREAMS

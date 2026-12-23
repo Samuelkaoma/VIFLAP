@@ -449,6 +449,9 @@ class FittedBackEnd:
     calibrators: Mapping[EvidenceStream, Calibrator]
     spreads: Mapping[EvidenceStream, float]
     fusion: GaussianLatentFusion
+    fusion_training: FusionTrainingSet
+    """Kept so the fused value's empirical bounds come from the same comparisons."""
+
     n_development_pairs: int
     n_same_operator_pairs: int
 
@@ -513,11 +516,13 @@ def fit_back_end(raw: RawComparators, development: Sequence[Incident]) -> Fitted
                 FusionObservation(calibrated, is_same_source=same, group_id=owner)
             )
 
-    fusion = GaussianLatentFusion().fit(FusionTrainingSet(observations))
+    fusion_training = FusionTrainingSet(observations)
+    fusion = GaussianLatentFusion().fit(fusion_training)
     return FittedBackEnd(
         calibrators=calibrators,
         spreads=spreads,
         fusion=fusion,
+        fusion_training=fusion_training,
         n_development_pairs=len(raw_by_pair),
         n_same_operator_pairs=n_same,
     )
@@ -585,7 +590,11 @@ def assemble(incidents: Sequence[Incident], audit_path: Path) -> AssembledSystem
 
     compare = CompareIncidents(
         comparators,
-        FittedFusionProvider(back_end.fusion, stream_spreads=dict(back_end.spreads)),
+        FittedFusionProvider.from_training(
+            back_end.fusion,
+            back_end.fusion_training,
+            stream_spreads=dict(back_end.spreads),
+        ),
         audit,
         clock,
     )
