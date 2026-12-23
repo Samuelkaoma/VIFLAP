@@ -51,5 +51,7 @@ volumes:
   # Named volume, so the audit log survives a container rebuild. An audit log
   # destroyed by a redeploy is indistinguishable from one destroyed on purpose.
   viflap-data:
-  # Apart from the log, so that cutting the log's end leaves this to contradict it.
+  # A volume of its own, so it can be moved somewhere the service's operator cannot
+  # write. Here the same service writes both, so this catches accidents and careless
+  # edits. It does not catch anyone who controls the service.
   viflap-head:

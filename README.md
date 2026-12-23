@@ -102,9 +102,15 @@ assessed by resampling every edge from its own interval.
 | Voice evidence | declined, with the reason | works, on public recordings |
 | Wording, call timing, payments and handset evidence | declined, with the reason | declined: no trained model |
 | Fusing several kinds of evidence | not shown | not shown: only one is available |
-| Synthetic-speech check | not run, so voice evidence is withheld | works, weakly: 29% mean error on synthesis it was not trained on |
+| Synthetic-speech check | not run, so voice evidence is withheld | works, weakly: see below |
 | Enrolling an incident through the API or interface | not built | not built: a script does it |
 | Keeping incidents after a restart | not built | not built: they are held in memory |
+
+**The synthetic-speech check is weak, and neural voice cloning is untested.** Its
+mean equal error rate is 29% on kinds of synthesis left out of its training. Every
+one of those was a signal-processing vocoder. That figure is not the error rate at
+the thresholds the check uses: how many synthetic recordings it lets through there
+has not been measured.
 
 ---
 
@@ -228,7 +234,10 @@ These are capabilities the software lacks, not rules it is expected to follow.
 - **No live path.** Nothing accepts a stream, a socket or a partial buffer.
 - **No unbound operation.** Every operation takes a `CaseReference`, and the
   service refuses one it has no filed complaint for. Without a link to a real case
-  register, "filed" means that an incident was enrolled under it.
+  register, "filed" means that an incident was enrolled under it. **It does not
+  check that the complaint concerns the incidents asked for.** Anyone who may search
+  can reach every incident by naming any filed complaint. The trail records which one
+  they named.
 - **Separation of duties.** Enrolment, query, export, audit and administration are
   distinct authorities; incompatible combinations cannot be assigned, because the
   `Principal` object refuses to exist. Each incompatible pair carries the specific
@@ -241,11 +250,16 @@ These are capabilities the software lacks, not rules it is expected to follow.
   acknowledgement, O(1) append. Refusals of every kind are recorded, and so is each
   reading of the trail. The prior is recorded with every query. The position of the
   last entry is kept in a second file, so entries cut from the end are noticed.
-  That only helps if whoever can edit the log cannot edit the second file, so keep
-  the two apart with `VIFLAP_AUDIT_HEAD`.
-  Once damage is found, work on evidence stops and an auditor can still read what
-  is left. Anyone who can reach the service can add refusals to the log, so put a
-  rate limit in front of it.
+  Once damage is found, work on evidence stops. An auditor can still read what is
+  left, and lines that cannot be read are shown as that. Anyone who can reach the
+  service can add refusals to the log, so put a rate limit in front of it.
+- **What the audit check cannot show.** The chain's starting value is public, so
+  whoever can write the log can rebuild all of it. What stops that is keeping the
+  second file (`VIFLAP_AUDIT_HEAD`) where they cannot write. The Compose file does
+  *not* do that: it uses two volumes, but one service writes both. If both files are
+  deleted together, what is left looks like a new log. Starting up checks only the end
+  of the log, so an altered entry further back goes unnoticed until someone opens the
+  interface, calls `/health` or runs `verify-audit`. Schedule one of those.
 - **Enforced retention.** Deletion is logged *before* it happens. Audit entries
   outlive the data they describe.
 - **No vocabulary for identity.** Text crossing the boundary passes through a
