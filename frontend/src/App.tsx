@@ -1,141 +1,215 @@
 /**
- * Application shell.
+ * Application shell: who is signed in, which screen is open, and what this
+ * deployment is.
  *
- * The persistent banner is not decoration. Automation bias is well documented:
- * reviewers tend to ratify algorithmic output rather than scrutinise it, and the
- * banner is one of the interface choices hypothesis H6 exists to test. It states
- * what the system does and does not do, and it does not scroll away.
+ * The deployment's notice and the statement of what the system does stay on every
+ * screen. Reviewers tend to accept what a system tells them, and a reminder shown
+ * once at sign-in is forgotten by the first result.
  */
 
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 
-import { ApiRefusal, ViflapClient } from './api/client';
-import type { Analyst, SearchResults } from './api/types';
-import { SearchView } from './components/SearchView';
+import type { ApiRefusal } from './api/request';
+import { ServiceClient } from './api/service';
+import type { Demonstration, HealthStatus, Session } from './api/types';
+import { RefusalNotice, Waiting } from './components/Notice';
+import { roleName } from './domain';
+import { AuditPage } from './pages/AuditPage';
+import { ComparePage } from './pages/ComparePage';
+import { SearchPage } from './pages/SearchPage';
+import { SignInPage } from './pages/SignInPage';
+import { asRefusal } from './useRequest';
 
-const BASE_URL = import.meta.env?.VITE_VIFLAP_API ?? 'http://127.0.0.1:8000';
+interface Service {
+  health: HealthStatus;
+  demonstration: Demonstration | null;
+}
+
+interface SignedIn {
+  session: Session;
+  /** Held in memory only, so closing or reloading the page signs out. */
+  token: string | undefined;
+}
+
+type Screen = 'search' | 'compare' | 'audit';
+
+const SCREENS: { id: Screen; label: string; authority: string }[] = [
+  { id: 'search', label: 'Search', authority: 'query' },
+  { id: 'compare', label: 'Compare two', authority: 'query' },
+  { id: 'audit', label: 'Audit trail', authority: 'audit' },
+];
 
 export const App: React.FC = () => {
-  const [analyst] = useState<Analyst>({ id: '', roles: ['investigator'] });
-  const [caseReference, setCaseReference] = useState('');
-  const [analystId, setAnalystId] = useState('');
-  const [probe, setProbe] = useState('');
-  const [results, setResults] = useState<SearchResults | null>(null);
+  const [service, setService] = useState<Service | null>(null);
+  const [signedIn, setSignedIn] = useState<SignedIn | null>(null);
   const [refusal, setRefusal] = useState<ApiRefusal | null>(null);
+  const [expired, setExpired] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [screen, setScreen] = useState<Screen>('search');
 
-  const canSearch = Boolean(caseReference.trim() && analystId.trim() && probe.trim());
+  const connect = useCallback(async () => {
+    setRefusal(null);
+    try {
+      const client = new ServiceClient('');
+      const [health, demonstration] = await Promise.all([
+        client.health(),
+        client.demonstration(),
+      ]);
+      // Without a demonstration sign-in, whoever runs the service signs people in
+      // before the request reaches it, so the session is already known.
+      if (!demonstration) {
+        setSignedIn({ session: await client.session(), token: undefined });
+      }
+      setService({ health, demonstration });
+    } catch (error) {
+      setRefusal(asRefusal(error));
+    }
+  }, []);
 
-  const client = useMemo(() => {
-    if (!caseReference.trim() || !analystId.trim()) return null;
-    return new ViflapClient(
-      BASE_URL,
-      { ...analyst, id: analystId },
-      caseReference,
-    );
-  }, [analyst, analystId, caseReference]);
+  useEffect(() => {
+    void connect();
+  }, [connect]);
 
-  const runSearch = useCallback(async () => {
-    if (!client) return;
+  const signIn = useCallback(async (identity: string) => {
     setBusy(true);
     setRefusal(null);
-    setResults(null);
     try {
-      setResults(await client.search(probe.trim()));
+      const { token } = await new ServiceClient('').signIn(identity);
+      const session = await new ServiceClient('', token).session();
+      setSignedIn({ session, token });
+      setExpired(false);
+      setScreen(session.authorities.includes('audit') ? 'audit' : 'search');
     } catch (error) {
-      if (error instanceof ApiRefusal) setRefusal(error);
-      else throw error;
+      setRefusal(asRefusal(error));
     } finally {
       setBusy(false);
     }
-  }, [client, probe]);
+  }, []);
+
+  const signedOut = useCallback(() => {
+    setSignedIn(null);
+    setExpired(true);
+  }, []);
+
+  const screens = SCREENS.filter((item) =>
+    signedIn?.session.authorities.includes(item.authority),
+  );
+  const notice = service?.health.notice;
 
   return (
-    <div className="app">
-      <header className="app__banner" role="banner">
-        <div className="app__identity">
-          <h1>VIFLAP</h1>
-          <p>Calibrated multi-evidence case linkage</p>
-        </div>
-        <p className="app__constraint">
-          This system reports <strong>how much the evidence shifts the odds</strong>{' '}
-          that two incidents share an actor. It does not assert identity, and it
-          has no vocabulary for doing so. A likelihood ratio is not a probability:
-          converting one requires the prior odds shown beside every result.
-        </p>
-      </header>
-
-      <form
-        className="query-bar"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void runSearch();
-        }}
-      >
-        <label className="query-bar__field">
-          <span>Case reference</span>
-          <input
-            value={caseReference}
-            onChange={(event) => setCaseReference(event.target.value)}
-            placeholder="ZP-2025-01847"
-            required
-            aria-describedby="case-help"
-          />
-          <small id="case-help">
-            Required. Every operation is bound to a filed complaint.
-          </small>
-        </label>
-
-        <label className="query-bar__field">
-          <span>Analyst identifier</span>
-          <input
-            value={analystId}
-            onChange={(event) => setAnalystId(event.target.value)}
-            placeholder="inv-042"
-            required
-          />
-        </label>
-
-        <label className="query-bar__field">
-          <span>Probe incident</span>
-          <input
-            value={probe}
-            onChange={(event) => setProbe(event.target.value)}
-            placeholder="ZP-2025-00104"
-            required
-          />
-        </label>
-
-        <button type="submit" disabled={!canSearch || busy}>
-          {busy ? 'Evaluating evidence…' : 'Evaluate linkage hypotheses'}
-        </button>
-      </form>
-
-      {refusal && (
-        <div
-          className={`alert ${refusal.isGovernance ? 'alert--governance' : 'alert--error'}`}
-          role="alert"
-        >
-          <strong>{refusal.isGovernance ? 'Refused' : 'Could not complete'}:</strong>{' '}
-          {refusal.detail.message}
-          {refusal.detail.remedy && (
-            <p className="alert__remedy">{refusal.detail.remedy}</p>
+    <>
+      <a className="skip" href="#main">
+        Skip to the main part
+      </a>
+      <header className="masthead">
+        <div className="masthead__inner">
+          <p className="masthead__name">VIFLAP</p>
+          {signedIn && screens.length > 0 && (
+            <nav aria-label="Screens" className="masthead__nav">
+              {screens.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={screen === item.id ? 'page' : undefined}
+                  onClick={() => setScreen(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </nav>
           )}
+          {signedIn && (
+            <p className="masthead__who">
+              <span>
+                <span className="id">{signedIn.session.actor_id}</span>
+                <span className="masthead__role">
+                  {signedIn.session.roles.map(roleName).join(', ')}
+                </span>
+              </span>
+              {signedIn.token && (
+                <button
+                  type="button"
+                  className="button button--quiet button--small"
+                  onClick={() => {
+                    setSignedIn(null);
+                    setExpired(false);
+                  }}
+                >
+                  Sign out
+                </button>
+              )}
+            </p>
+          )}
+        </div>
+      </header>
+      {(notice || service?.health.audit_chain_intact === false) && (
+        <div className="deployment" role="note">
+          {service?.health.audit_chain_intact === false && (
+            <p className="deployment__alarm">
+              The audit trail failed its check. Someone must investigate before this
+              service is used.
+            </p>
+          )}
+          {notice && <p>{notice}</p>}
         </div>
       )}
 
-      <main className="app__main">
-        {results ? (
-          <SearchView results={results} />
-        ) : (
-          !busy && (
-            <p className="app__placeholder">
-              Enter a case reference, your analyst identifier and a probe incident
-              to evaluate linkage hypotheses against the enrolled population.
-            </p>
-          )
+      <main id="main" className="page">
+        {!service && !refusal && <Waiting label="Connecting to the service" />}
+        {!service && refusal && (
+          <RefusalNotice refusal={refusal} onRetry={() => void connect()} />
+        )}
+        {service && !signedIn && service.demonstration && (
+          <SignInPage
+            demonstration={service.demonstration}
+            refusal={refusal}
+            expired={expired}
+            busy={busy}
+            onChoose={(identity) => void signIn(identity)}
+          />
+        )}
+        {service && !signedIn && !service.demonstration && (
+          <p className="notice notice--declined" role="status">
+            Your sign-in has ended. Sign in where you normally do, then reload this page.
+          </p>
+        )}
+        {service && signedIn && screens.length === 0 && (
+          <p className="notice notice--declined" role="status">
+            Your role has no screen here.
+          </p>
+        )}
+        {service && signedIn && screens.length > 0 && (
+          // Keyed by person, so nothing one person typed or saw is left for the next.
+          <React.Fragment key={signedIn.token ?? signedIn.session.actor_id}>
+            {screen === 'search' && (
+              <SearchPage
+                session={signedIn.session}
+                token={signedIn.token}
+                demonstration={service.demonstration}
+                onSignedOut={signedOut}
+              />
+            )}
+            {screen === 'compare' && (
+              <ComparePage
+                session={signedIn.session}
+                token={signedIn.token}
+                demonstration={service.demonstration}
+                onSignedOut={signedOut}
+              />
+            )}
+            {screen === 'audit' && (
+              <AuditPage token={signedIn.token} onSignedOut={signedOut} />
+            )}
+          </React.Fragment>
         )}
       </main>
-    </div>
+
+      <footer className="foot">
+        <p>
+          VIFLAP reports the weight of evidence. It never says who someone is, and a strong
+          ratio is not a high probability.
+        </p>
+      </footer>
+    </>
   );
 };

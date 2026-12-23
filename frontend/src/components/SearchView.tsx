@@ -1,62 +1,84 @@
 /**
  * Search results.
  *
- * The mandatory caveat is rendered *above* the ranking, not below it. Placing it
- * after the list means it is read after the reader has already formed a view
- * from the top entry, and the caveat's whole purpose is to condition how that
- * entry is read.
- *
- * The count of candidates that could not be compared is shown alongside the
- * count compared. Omitting it implies they were considered and excluded on the
- * evidence, which is a materially different claim from "their records did not
- * permit a comparison".
+ * What the search covered comes before the ranking. Read afterwards, it arrives
+ * once the reader has already formed a view from the first entry.
  */
 
 import React from 'react';
 
-import { assertPermitted, formatPriorOdds } from '../safety/language';
 import type { SearchResults } from '../api/types';
+import { oddsDomain, plural } from '../domain';
+import { assertPermitted, formatPriorOdds } from '../safety/language';
+import { DeclinedList } from './DeclinedList';
 import { ResultCard } from './ResultCard';
 
-export const SearchView: React.FC<{ results: SearchResults }> = ({ results }) => (
-  <div className="search-view">
-    <section className="search-view__context" role="status">
-      <h2 className="search-view__title">
-        Linkage hypotheses for {results.probe_incident_id}
-      </h2>
-      <dl className="search-view__stats">
-        <div>
-          <dt>Candidates compared</dt>
-          <dd>{results.n_candidates_compared.toLocaleString()}</dd>
-        </div>
-        <div>
-          <dt>Could not be compared</dt>
-          <dd>{results.n_declined.toLocaleString()}</dd>
-        </div>
-        <div>
-          <dt>Prior odds applied</dt>
-          <dd>{formatPriorOdds(results.prior.log_odds)}</dd>
-        </div>
-      </dl>
-      <p className="search-view__caveat">
-        {assertPermitted(results.mandatory_caveat, 'SearchView.caveat')}
-      </p>
-    </section>
+export const SearchView: React.FC<{ results: SearchResults }> = ({ results }) => {
+  const domain = oddsDomain(results.results);
+  const compared = results.n_candidates_compared;
+  return (
+    <div className="search">
+      <section className="search__context" aria-label="What this search covered">
+        <h2 className="page-title" tabIndex={-1} data-focus-target>
+          {compared === 0
+            ? 'No candidate could be compared'
+            : `${plural(compared, 'candidate')} compared`}
+        </h2>
+        <p className="search__probe">
+          Search from <span className="id">{results.probe_incident_id}</span> under case{' '}
+          <span className="id">{results.case_reference}</span>
+        </p>
+        <dl className="stats">
+          <div>
+            <dt>Considered</dt>
+            <dd>{results.n_candidates_considered.toLocaleString('en-GB')}</dd>
+          </div>
+          <div>
+            <dt>Compared</dt>
+            <dd>{compared.toLocaleString('en-GB')}</dd>
+          </div>
+          <div>
+            <dt>Not comparable</dt>
+            <dd>{results.n_declined.toLocaleString('en-GB')}</dd>
+          </div>
+          <div>
+            <dt>Chance before evidence</dt>
+            <dd>{formatPriorOdds(results.prior.log_odds)}</dd>
+          </div>
+        </dl>
+        {compared === 0 && (
+          <p className="search__empty">
+            This does not mean that the incident is unrelated to the others. It means the
+            system had no evidence it could use.
+          </p>
+        )}
+        <p className="search__caveat">
+          {assertPermitted(results.mandatory_caveat, 'SearchView.caveat')}
+        </p>
+      </section>
 
-    {results.results.length === 0 ? (
-      <p className="search-view__empty">
-        No candidate produced a comparison. This is not a finding that the probe
-        is unrelated to the enrolled population: it means no candidate shared an
-        evidence stream with it.
-      </p>
-    ) : (
-      <ol className="search-view__results">
-        {results.results.map((result, index) => (
-          <li key={`${result.incident_a}|${result.incident_b}`}>
-            <ResultCard result={result} rank={index + 1} />
-          </li>
-        ))}
-      </ol>
-    )}
-  </div>
-);
+      {results.results.length > 0 && (
+        <section aria-labelledby="ranked-title">
+          <h3 id="ranked-title" className="section-title">
+            Compared, most probable first
+          </h3>
+          <p className="section-intro">
+            A list of things to look into, not a list of answers. All are drawn on one
+            scale.
+            {compared > results.results.length &&
+              ` The first ${results.results.length} are shown.`}
+          </p>
+          <ol className="results">
+            {results.results.map((result, index) => (
+              <li key={`${result.incident_a}|${result.incident_b}`}>
+                <ResultCard result={result} rank={index + 1} domain={domain} />
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+
+      <DeclinedList declined={results.declined} total={results.n_declined} />
+    </div>
+  );
+};
