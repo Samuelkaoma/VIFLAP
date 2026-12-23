@@ -52,6 +52,7 @@ import json
 import sys
 from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -67,7 +68,7 @@ from viflap.analysis.speaker.pipeline import SpeakerComparisonSystem
 from viflap.analysis.spoof.countermeasure import SpoofingCountermeasure
 from viflap.analysis.spoof.gate import ValidityGate
 from viflap.application.ports import AuditRecord, EvidenceBundle, IncidentRecord
-from viflap.domain.errors import ConfigurationError
+from viflap.domain.errors import AuditIntegrityError, ConfigurationError
 from viflap.domain.evidence import EvidenceStream
 from viflap.domain.governance import CaseReference
 from viflap.domain.linkage import IncidentId
@@ -296,16 +297,19 @@ def enrol(container, embedded: Sequence[tuple], gate, case_reference: str) -> li
 
     container.incidents.apply()
     container.evidence.apply()
-    container.audit.record(
-        AuditRecord(
-            timestamp=container.clock.now(),
-            actor_id="scripts.serve_trained",
-            actor_roles=(),
-            action="load_corpus",
-            case_reference=reference.value,
-            parameters={"incidents": len(enrolled)},
+    # A damaged trail takes no entries. Start anyway, so an auditor can read and
+    # check it: every operation on evidence will refuse.
+    with suppress(AuditIntegrityError):
+        container.audit.record(
+            AuditRecord(
+                timestamp=container.clock.now(),
+                actor_id="scripts.serve_trained",
+                actor_roles=(),
+                action="load_corpus",
+                case_reference=reference.value,
+                parameters={"incidents": len(enrolled)},
+            )
         )
-    )
     return enrolled
 
 

@@ -7,6 +7,7 @@ detect entries cut from the end, because what is left is a valid shorter chain.
 from __future__ import annotations
 
 import json
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -121,7 +122,71 @@ class TestAMissingHeadIsDeclared:
         log.head_path.unlink()
         restarted = FileAuditLog(path)
         assert restarted.query()[0].action == "audit_head_missing"
-        assert restarted.verify().end_checked
+
+    def test_and_the_end_stays_unproven_after_that(self, path) -> None:
+        """Cutting the log and deleting the head must not end in a clean result."""
+        log = FileAuditLog(path)
+        _write(log, 20)
+        _keep(path, 10)
+        log.head_path.unlink()
+        restarted = FileAuditLog(path)
+        _write(restarted, 2, start=20)
+        for result in (restarted.verify(), verify_log(path, log.head_path)):
+            assert result.is_intact
+            assert not result.end_checked
+            assert "entry 11" in result.detail
+
+
+class TestTheRunningServiceChecksTheSeparateRecord:
+    @pytest.mark.parametrize("change", ["deleted", "altered", "garbled"])
+    def test_a_head_changed_while_running_is_noticed(self, path, change) -> None:
+        log = FileAuditLog(path)
+        _write(log, 3)
+        if change == "deleted":
+            log.head_path.unlink()
+        elif change == "altered":
+            log.head_path.write_text('{"sequence": 1, "entry_hash": "x"}', encoding="utf-8")
+        else:
+            log.head_path.write_text("{", encoding="utf-8")
+        assert not log.verify().is_intact
+
+    def test_nothing_more_is_written_once_damage_is_found(self, path) -> None:
+        log = FileAuditLog(path)
+        _write(log, 20)
+        _keep(path, 10)
+        left = path.read_bytes()
+        log.verify()
+        with pytest.raises(AuditIntegrityError):
+            _write(log, 1)
+        assert path.read_bytes() == left
+        log.head_path.unlink()
+        assert not log.verify().is_intact, "removing the head must not clear the finding"
+
+
+class TestAFailedWrite:
+    @pytest.mark.parametrize("failing", ["write", "sync"])
+    def test_leaves_nothing_behind_for_the_next_entry(
+        self, path, monkeypatch, failing
+    ) -> None:
+        log = FileAuditLog(path)
+        _write(log, 2)
+        before = path.read_bytes()
+        real = os.fsync
+
+        def fail_once(descriptor: int) -> None:
+            monkeypatch.setattr(os, "fsync", real)
+            if failing == "write":
+                os.ftruncate(descriptor, len(before) + 9)
+            raise OSError("no space left on device")
+
+        monkeypatch.setattr(os, "fsync", fail_once)
+        with pytest.raises(OSError, match="space"):
+            _write(log, 1)
+        assert path.read_bytes() == before
+        _write(log, 1)
+        assert [e.sequence for e in log.query()] == [3, 2, 1]
+        assert log.verify().is_intact
+        FileAuditLog(path)
 
 
 class TestADamagedTail:

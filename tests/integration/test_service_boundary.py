@@ -394,3 +394,26 @@ def test_nothing_is_done_that_cannot_be_recorded(tmp_path) -> None:
     client = TestClient(create_app(container), raise_server_exceptions=False)
     assert _search(client, headers).status_code == 503
     assert client.get("/health").json()["audit_chain_intact"] is False
+
+
+def test_a_cut_trail_can_still_be_investigated_after_a_restart(tmp_path) -> None:
+    """The auditor needs the service most when the trail is damaged."""
+    path = tmp_path / "audit.jsonl"
+    build_demonstration_container(path)
+    first = TestClient(create_app(build_demonstration_container(path)))
+    _search(first, _sign_in(first, "demo-investigator"))
+    lines = path.read_bytes().splitlines(keepends=True)
+    path.write_bytes(b"".join(lines[:-3]))
+    left = path.read_bytes()
+
+    client = TestClient(
+        create_app(build_demonstration_container(path)), raise_server_exceptions=False
+    )
+    assert client.get("/health").json()["audit_chain_intact"] is False
+    auditor = _sign_in(client, "demo-auditor")
+    assert len(_entries(client, auditor)) == len(lines) - 3
+    checked = client.get("/api/v1/audit/verification", headers=auditor).json()
+    assert checked["is_intact"] is False
+    assert _search(client, _sign_in(client, "demo-investigator")).status_code == 503
+    assert client.get("/api/v1/audit").status_code == 401
+    assert path.read_bytes() == left

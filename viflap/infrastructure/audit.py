@@ -90,6 +90,11 @@ def canonical_json(payload: Mapping[str, Any]) -> str:
     )
 
 
+#: Written when a log with entries is opened and nothing says where it should end.
+#: From then on its end cannot be vouched for, however many entries follow.
+_HEAD_MISSING = "audit_head_missing"
+
+
 @dataclass(frozen=True, slots=True)
 class _Head:
     """Where the log ended when it was last written."""
@@ -186,6 +191,7 @@ def _verify_chain(
     count = 0
     consumed = 0
     head_hash: str | None = None
+    unproven_at: int | None = None
 
     if path.exists():
         with path.open("rb") as handle:
@@ -223,6 +229,8 @@ def _verify_chain(
                     )
                 previous = stored
                 count += 1
+                if record.get("action") == _HEAD_MISSING:
+                    unproven_at = count
                 if head is not None and count == head.sequence:
                     head_hash = stored
 
@@ -249,6 +257,16 @@ def _verify_chain(
             head.sequence - 1,
             f"entry {head.sequence} is not the entry recorded there; the log has "
             f"been rewritten",
+        )
+    if unproven_at is not None:
+        return ChainVerification(
+            is_intact=True,
+            n_entries=count,
+            detail=(
+                f"all entries verify against genesis, but at entry {unproven_at} the "
+                f"record of where the log ended was missing, so entries removed just "
+                f"before that point would not show"
+            ),
         )
     return ChainVerification(
         is_intact=True,
@@ -290,6 +308,8 @@ class FileAuditLog:
         self._breach: AuditIntegrityError | None = None
 
         head = _read_head(self._head_path)
+        #: What the head file should hold: whatever was last read from it or put there.
+        self._recorded_head = head
         self._previous_hash, self._sequence, fragment = self._read_tail(head)
         if not self._takes_entries():
             return
@@ -297,7 +317,7 @@ class FileAuditLog:
         if fragment:
             self._set_fragment_aside(fragment)
         if had_entries and head is None:
-            self._record_own("audit_head_missing", {"entries_found": self._sequence})
+            self._record_own(_HEAD_MISSING, {"entries_found": self._sequence})
 
     def _takes_entries(self) -> bool:
         return self._breach is None
@@ -418,13 +438,37 @@ class FileAuditLog:
         )
 
     def _append(self, data: bytes) -> None:
-        with self._path.open("ab") as handle:
-            handle.write(data)
-            handle.flush()
-            # fsync, not just flush: flush moves the bytes to the operating
-            # system, fsync moves them to the disk. A power loss between the
-            # two loses the entry while the caller believes it recorded.
-            os.fsync(handle.fileno())
+        size = self._path.stat().st_size if self._path.exists() else 0
+        try:
+            with self._path.open("ab") as handle:
+                handle.write(data)
+                handle.flush()
+                # fsync, not just flush: flush moves the bytes to the operating
+                # system, fsync moves them to the disk. A power loss between the
+                # two loses the entry while the caller believes it recorded.
+                os.fsync(handle.fileno())
+        except BaseException:
+            self._undo_append(size)
+            raise
+
+    def _undo_append(self, size: int) -> None:
+        """Remove what a failed write left behind.
+
+        The caller is told that the entry was not recorded. Left in place, its
+        bytes would run into the next entry and break the chain there.
+        """
+        try:
+            if self._path.exists():
+                with self._path.open("r+b") as handle:
+                    handle.truncate(size)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+        except OSError:
+            self._breach = AuditIntegrityError(
+                "an entry could not be written to the audit log, and what was left "
+                "of it could not be removed",
+                path=str(self._path),
+            )
 
     def record(self, entry: AuditRecord) -> str:
         """Append an entry and return its hash.
@@ -432,8 +476,8 @@ class FileAuditLog:
         Raises
         ------
         AuditIntegrityError
-            If the log was found cut or rewritten when it was opened. Writing
-            on would bury the evidence of that.
+            If the log was found damaged, when it was opened or by
+            :meth:`verify`. Writing on would bury the evidence of that.
         """
         with self._lock:
             if self._breach is not None:
@@ -446,7 +490,9 @@ class FileAuditLog:
 
             self._previous_hash = entry_hash
             self._sequence = sequence
-            _write_head(self._head_path, _Head(sequence, entry_hash))
+            head = _Head(sequence, entry_hash)
+            _write_head(self._head_path, head)
+            self._recorded_head = head
             return entry_hash
 
     @staticmethod
@@ -466,15 +512,42 @@ class FileAuditLog:
         }
 
     def verify(self) -> ChainVerification:
-        """Recompute the whole chain, and check it ends where this service left it."""
+        """Recompute the whole chain and check where it ends.
+
+        The end is compared with what this service last wrote *and* with the head
+        file, so removing or altering either one shows. Once damage is found the
+        log takes no more entries, and the finding stays until someone restarts the
+        service on a log that holds together.
+        """
         with self._lock:
-            head: _Head | None = _Head(self._sequence, self._previous_hash)
-            if self._breach is not None:
-                # What is on disk is not what was recorded, so the end found at
-                # opening is not a standard to hold it to.
-                head = _read_head(self._head_path)
+            breach = self._breach
+            expected = _Head(self._sequence, self._previous_hash)
+            recorded_head = self._recorded_head
             size = self._path.stat().st_size if self._path.exists() else 0
-        return _verify_chain(self._path, head, max_bytes=size)
+            try:
+                on_disk = _read_head(self._head_path)
+                problem = ""
+            except AuditIntegrityError as exc:
+                on_disk, problem = None, exc.message
+        if not problem and on_disk != recorded_head:
+            problem = "the separate record of where the log ends was removed or changed"
+
+        # A damaged log is held to what was recorded, not to what is left of it.
+        result = _verify_chain(
+            self._path, expected if breach is None else recorded_head, max_bytes=size
+        )
+        if result.is_intact and (breach is not None or problem):
+            result = ChainVerification(
+                is_intact=False,
+                n_entries=result.n_entries,
+                detail=breach.message if breach is not None else problem,
+            )
+        if not result.is_intact:
+            with self._lock:
+                self._breach = self._breach or AuditIntegrityError(
+                    result.detail, path=str(self._path)
+                )
+        return result
 
     def query(
         self,

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -37,7 +38,7 @@ from viflap.application.ports import (
     ValidityAssessor,
 )
 from viflap.application.search import SearchDatabase
-from viflap.domain.errors import ConfigurationError
+from viflap.domain.errors import AuditIntegrityError, ConfigurationError
 from viflap.domain.evidence import EvidenceStream
 from viflap.domain.governance import CaseReference
 from viflap.domain.linkage import IncidentId
@@ -223,16 +224,19 @@ def build_demonstration_container(
             ),
         ),
     )
-    container.audit.record(
-        AuditRecord(
-            timestamp=container.clock.now(),
-            actor_id="demonstration",
-            actor_roles=(),
-            action="load_demonstration",
-            case_reference=DEMONSTRATION_CASE,
-            parameters={"incidents": len(DEMONSTRATION_INCIDENTS)},
+    # A damaged trail takes no entries. Start anyway, so an auditor can read and
+    # check it: every operation on evidence will refuse.
+    with suppress(AuditIntegrityError):
+        container.audit.record(
+            AuditRecord(
+                timestamp=container.clock.now(),
+                actor_id="demonstration",
+                actor_roles=(),
+                action="load_demonstration",
+                case_reference=DEMONSTRATION_CASE,
+                parameters={"incidents": len(DEMONSTRATION_INCIDENTS)},
+            )
         )
-    )
     return container
 
 
@@ -244,8 +248,9 @@ def _demonstration_store() -> InMemoryStore:
     """Invented incidents, so there is something to search.
 
     Each stream holds a label rather than data. The labels are never scored,
-    because the untrained models refuse first; they are there so that each stream
-    reports the true reason it is absent, which is the model and not the data.
+    because something refuses first: for voice, that no synthetic-speech check was
+    run, and for the others, that no model is trained. They are there so that each
+    stream reports that true reason and not a lack of data.
     """
     store = InMemoryStore()
     now = SystemClock().now()

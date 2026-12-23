@@ -24,6 +24,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Mapping
+from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
@@ -148,7 +149,8 @@ def record_refusal(
         "claimed_case": request.headers.get("x-case-reference", ""),
         **{f"detail.{key}": value for key, value in list(context.items())[:10]},
     }
-    container.audit.record(
+    _record_unless_damaged(
+        container,
         AuditRecord(
             timestamp=container.clock.now(),
             actor_id=principal.identifier if principal else "unverified",
@@ -163,7 +165,7 @@ def record_refusal(
                 if value != ""
             },
             outcome=f"refused: {error_type}",
-        )
+        ),
     )
 
 
@@ -238,7 +240,8 @@ def _install_error_handlers(app: FastAPI) -> None:
             status.HTTP_503_SERVICE_UNAVAILABLE,
             exc,
             "The audit trail failed its check, so no work can be recorded and none "
-            "is done. Someone must investigate before the service is used again.",
+            "is done. An auditor can still read and check the trail. Someone must "
+            "investigate before the service is used again.",
         )
 
     @app.exception_handler(RequestValidationError)
@@ -486,7 +489,8 @@ def _install_routes(app: FastAPI) -> None:
 
         For the page that follows, pass the last entry's ``sequence`` as
         ``before``. A date without a time zone is read as UTC. Reading the trail
-        is itself recorded, and that entry is written first.
+        is itself recorded, and that entry is written first. The exception is a
+        damaged trail, which takes no entries but can still be read.
 
         Requires the audit authority, which the domain forbids combining with
         any operational role. An auditor cannot enrol, query or export, and no
@@ -568,7 +572,8 @@ def _record_oversight(
     parameters: Mapping[str, Any],
 ) -> None:
     """Record that the trail was read. Whoever watches is watched too."""
-    container.audit.record(
+    _record_unless_damaged(
+        container,
         AuditRecord(
             timestamp=container.clock.now(),
             actor_id=caller.identifier,
@@ -576,8 +581,19 @@ def _record_oversight(
             action=action,
             case_reference="",
             parameters=parameters,
-        )
+        ),
     )
+
+
+def _record_unless_damaged(container: ApplicationContainer, entry: AuditRecord) -> None:
+    """Record, but carry on if the trail is damaged and takes no more entries.
+
+    Only for what an investigation of the damage needs, and for refusals: signing
+    in, reading the trail and checking it. Work on evidence uses the log directly
+    and stops.
+    """
+    with suppress(AuditIntegrityError):
+        container.audit.record(entry)
 
 
 def _install_demonstration_routes(app: FastAPI, sign_in: DemonstrationIdentities) -> None:
@@ -614,14 +630,15 @@ def _install_demonstration_routes(app: FastAPI, sign_in: DemonstrationIdentities
     ) -> SignInResponse:
         """Sign in as an invented person. No password, and no protection."""
         issued = sign_in.issue(identity)
-        container.audit.record(
+        _record_unless_damaged(
+            container,
             AuditRecord(
                 timestamp=container.clock.now(),
                 actor_id=issued.identity.identifier,
                 actor_roles=(issued.identity.role.value,),
                 action="demonstration_sign_in",
                 case_reference="",
-            )
+            ),
         )
         return SignInResponse(
             token=issued.token,
