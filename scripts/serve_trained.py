@@ -43,8 +43,8 @@ interface is exercised on the case it will actually meet — one stream carrying
 evidence and four explaining themselves — rather than on a result where every
 stream happens to be present.
 
-Startup degrades and embeds several hundred recordings and therefore takes a few
-minutes before the port opens.
+Startup loads, degrades and embeds about a thousand recordings before the port
+opens. It needs about 4 GB of free memory and can take a long time.
 """
 
 from __future__ import annotations

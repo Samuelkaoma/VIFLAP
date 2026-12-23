@@ -381,8 +381,9 @@ would look just like a real deployment and mean nothing.
 
 ### See it with real voice comparisons
 
-This needs the trained models and both LibriSpeech parts on disk, and several
-minutes to start:
+This needs the trained models and both LibriSpeech parts on disk. It loads 933
+calibration recordings at once, which takes about 4 GB of free memory, and it can
+take a long time to start:
 
 ```bash
 python -m scripts.serve_trained
