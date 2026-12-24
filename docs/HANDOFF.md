@@ -441,7 +441,9 @@ re-deriving. Each is measured, and several are negative results.
 
 4. **Measure how often the validity gate correctly EXCLUDES a spoof.** §24
    measured admission on genuine speech only — 71 of 80 — and named this as the
-   missing half. **The mechanism is built and tested; the measurement has not
+   missing half. (Those 80 recordings were not checked against the detector's
+   training speakers. A run of `serve_trained` on speakers it had not heard admitted
+   6 of 24. Re-measure admission on unseen speakers first.) **The mechanism is built and tested; the measurement has not
    been run.** `scripts/synthetic_acoustic.py --spoof all` replaces every
    recording with a spoofed version of itself *before* the channel and reports
    the gate's verdicts per family beside the genuine arm. Write to a **new**

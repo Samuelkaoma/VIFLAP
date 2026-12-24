@@ -100,7 +100,7 @@ assessed by resampling every edge from its own interval.
 |---|---|---|
 | Sign in, search, compare, read and check the audit trail | works | works |
 | Voice evidence | declined, with the reason | works, on public recordings |
-| Wording, call timing, payments and handset evidence | declined, with the reason | declined: no trained model |
+| Wording, call timing, payments and handset evidence | declined, with the reason | declined: these recordings carry none, and no model is trained |
 | Fusing several kinds of evidence | not shown | not shown: only one is available |
 | Synthetic-speech check | not run, so voice evidence is withheld | works, weakly: see below |
 | Enrolling an incident through the API or interface | not built | not built: a script does it |
@@ -111,6 +111,12 @@ mean equal error rate is 29% on kinds of synthesis left out of its training. Eve
 one of those was a signal-processing vocoder. That figure is not the error rate at
 the thresholds the check uses: how many synthetic recordings it lets through there
 has not been measured.
+
+It also withholds much genuine speech. In one run on 24 December 2026 it admitted 6
+of 24 genuine recordings, all from speakers it was not trained on, and could not
+decide about the other 18. The results document reports 71 of 80, but those 18
+speakers were never checked against the detector's training list. Nobody has shown
+yet whether that explains the difference.
 
 ---
 
