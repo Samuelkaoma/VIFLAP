@@ -421,6 +421,41 @@ class TestARefusalKeepsWhoAndWhat:
         assert entry["parameters"]["incident_a"] == COMPARE["incident_a"]
         assert entry["parameters"]["incident_b"] == COMPARE["incident_b"]
 
+    @pytest.mark.parametrize("refusal", ["expired sign-in", "invalid field"])
+    def test_a_search_refused_early_keeps_what_was_asked_as_a_claim(
+        self, tmp_path, refusal
+    ) -> None:
+        """Neither gets as far as the search itself."""
+        container, client, headers = self._signed(tmp_path, [AnalystRole.INVESTIGATOR])
+        body = {
+            "probe_incident_id": "DEMO-2026-00001",
+            "case_reference": DEMONSTRATION_CASE,
+        }
+        if refusal == "invalid field":
+            body["max_results"] = -1
+        else:
+            token = issue_token(
+                KEY, "officer-7", roles=[], lifetime_seconds=-60, now=time.time()
+            )
+            headers = {"Authorization": f"Bearer {token}"}
+        response = client.post("/api/v1/searches", headers=headers, json=body)
+        assert response.status_code == (422 if refusal == "invalid field" else 401)
+        (entry,) = container.audit.query(limit=1, case_reference=DEMONSTRATION_CASE)
+        assert entry.action == "refused_request"
+        assert entry.case_reference == "", "it was never confirmed"
+        assert entry.parameters["claimed_case"] == DEMONSTRATION_CASE
+        assert entry.parameters["probe"] == "DEMO-2026-00001"
+
+    @pytest.mark.parametrize("content", [b"{", b"[1]", b'{"probe_incident_id": 7}', b""])
+    def test_a_body_that_says_nothing_is_still_a_recorded_refusal(
+        self, tmp_path, content
+    ) -> None:
+        container, client, headers = self._signed(tmp_path, [AnalystRole.INVESTIGATOR])
+        headers["Content-Type"] = "application/json"
+        response = client.post("/api/v1/searches", headers=headers, content=content)
+        assert response.status_code == 422
+        assert container.audit.query(limit=1)[0].action == "refused_request"
+
 
 def test_an_auditor_can_read_past_a_malformed_entry(tmp_path) -> None:
     path = tmp_path / "audit.jsonl"

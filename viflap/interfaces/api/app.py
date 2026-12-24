@@ -133,6 +133,26 @@ _UNPROCESSABLE = 422
 _LONGEST_RECORDED = 200
 
 
+async def remember_search(request: Request) -> None:
+    """Keep what a search asked for, in case it is refused before it starts.
+
+    Runs before identity and the fields are checked, so nothing here is verified.
+    It is used only in the entry for a refusal, as a claim. ``async`` because the
+    body is read that way, and the framework has already read it by now.
+    """
+    try:
+        body = await request.json()
+    except (ValueError, RecursionError):
+        return
+    if not isinstance(body, dict):
+        return
+    probe, case = body.get("probe_incident_id"), body.get("case_reference")
+    if isinstance(probe, str):
+        request.state.requested = {"probe": probe}
+    if isinstance(case, str) and case:
+        request.state.claimed_case = case
+
+
 def record_refusal(
     request: Request,
     error_type: str,
@@ -144,7 +164,8 @@ def record_refusal(
 
     A name that was never verified is kept as a claim. Writing it as the actor
     would let anyone put another person's name in the trail. A case that was never
-    bound is kept as a claim for the same reason.
+    bound is kept as a claim for the same reason. So is what a search asked for,
+    where the body could be read at all.
     """
     container = get_container(request)
     principal: Principal | None = getattr(request.state, "principal", None)
@@ -477,6 +498,7 @@ def _install_routes(app: FastAPI) -> None:
         response_model=SearchResponse,
         tags=["comparison"],
         summary="Search the enrolled population",
+        dependencies=[Depends(remember_search)],
     )
     def search(
         request: Request,
@@ -490,7 +512,6 @@ def _install_routes(app: FastAPI) -> None:
         prior. Presenting the ranking without it invites the reader to treat the
         top entry as an answer, which for a large search it is usually not.
         """
-        request.state.requested = {"probe": body.probe_incident_id}
         case = bind_requested_case(request, container, caller, body.case_reference)
         results = container.search.execute(
             SearchRequest(
