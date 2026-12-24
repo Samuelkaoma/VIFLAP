@@ -51,7 +51,7 @@ def sign_in(base: str, identity: str) -> str:
 def main(base: str) -> int:
     wait_until_answering(base)
     health = call(base, "/health")
-    print(f"{health['mode']}: audit trail intact: {health['audit_chain_intact']}")
+    print(f"{health['mode']}: audit entries consistent: {health['audit_chain_intact']}")
 
     offered = call(base, "/api/v1/demonstration")
     found = call(

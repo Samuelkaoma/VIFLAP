@@ -810,7 +810,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         median = f"{float(np.median(values)):+.2f}" if values else "n/a"
         print(f"  {name:<38} {len(values):>5} pairs, median log10 LR {median}")
     print(
-        f"  audit chain intact={verification.is_intact} over "
+        f"  audit entries consistent={verification.is_intact} over "
         f"{verification.n_entries} entries",
         flush=True,
     )
