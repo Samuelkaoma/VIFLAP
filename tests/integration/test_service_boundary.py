@@ -446,6 +446,47 @@ class TestARefusalKeepsWhoAndWhat:
         assert entry.parameters["claimed_case"] == DEMONSTRATION_CASE
         assert entry.parameters["probe"] == "DEMO-2026-00001"
 
+    @pytest.mark.parametrize("refusal", ["expired sign-in", "invalid field"])
+    def test_nobody_can_keep_their_own_refusal_out_of_the_trail(
+        self, tmp_path, refusal
+    ) -> None:
+        """Half of a Unicode pair is valid JSON, but cannot be written as text."""
+        container, client, headers = self._signed(tmp_path, [AnalystRole.INVESTIGATOR])
+        extra = b', "max_results": -1' if refusal == "invalid field" else b""
+        if refusal == "expired sign-in":
+            token = issue_token(
+                KEY, "officer-7", roles=[], lifetime_seconds=-60, now=time.time()
+            )
+            headers = {"Authorization": f"Bearer {token}"}
+        response = client.post(
+            "/api/v1/searches",
+            headers={**headers, "Content-Type": "application/json"},
+            content=b'{"probe_incident_id": "\\ud800", "case_reference": "x\\ud800"'
+            + extra
+            + b"}",
+        )
+        assert response.status_code == (422 if refusal == "invalid field" else 401)
+        entry = container.audit.query(limit=1)[0]
+        assert entry.action == "refused_request"
+        assert entry.parameters["probe"] == "\\ud800"
+        assert entry.parameters["claimed_case"] == "x\\ud800"
+        assert container.audit.verify().is_intact
+
+    @pytest.mark.parametrize(
+        "content", [b'{"a": "\xff"}', b"[" * 200_000], ids=["not UTF-8", "too deep"]
+    )
+    def test_a_body_that_cannot_be_parsed_is_a_recorded_refusal(
+        self, tmp_path, content
+    ) -> None:
+        container, client, headers = self._signed(tmp_path, [AnalystRole.INVESTIGATOR])
+        headers["Content-Type"] = "application/json"
+        response = client.post("/api/v1/searches", headers=headers, content=content)
+        assert response.status_code == 400
+        assert response.json()["error_type"] == "InvalidRequest"
+        entry = container.audit.query(limit=1)[0]
+        assert entry.action == "refused_request"
+        assert entry.parameters["path"] == "/api/v1/searches"
+
     @pytest.mark.parametrize("content", [b"{", b"[1]", b'{"probe_incident_id": 7}', b""])
     def test_a_body_that_says_nothing_is_still_a_recorded_refusal(
         self, tmp_path, content

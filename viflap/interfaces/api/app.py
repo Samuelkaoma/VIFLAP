@@ -29,8 +29,11 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Query, Request, status
+from fastapi.concurrency import run_in_threadpool
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from starlette.exceptions import HTTPException
 
 from viflap.application.comparison import ComparisonRequest, NoContributingStreamError
 from viflap.application.ports import AuditRecord, ChainVerification
@@ -301,6 +304,21 @@ def _install_error_handlers(app: FastAPI) -> None:
             status_code=_UNPROCESSABLE,
             content=ErrorResponse(
                 error_type="InvalidRequest", message=message, context=problems
+            ).model_dump(),
+        )
+
+    @app.exception_handler(HTTPException)
+    async def _unparsable(request: Request, exc: HTTPException) -> Response:
+        # What the framework raises for a body that is not UTF-8 or is nested too
+        # deeply. Nothing in this service raises it.
+        if exc.status_code != status.HTTP_400_BAD_REQUEST:
+            return await http_exception_handler(request, exc)
+        message = "the request body could not be read"
+        await run_in_threadpool(record_refusal, request, "InvalidRequest", message, {})
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=ErrorResponse(
+                error_type="InvalidRequest", message=message, context={}
             ).model_dump(),
         )
 
