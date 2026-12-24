@@ -258,7 +258,9 @@ These are capabilities the software lacks, not rules it is expected to follow.
   last entry is kept in a second file, so entries cut from the end are noticed.
   Once damage is found, work on evidence stops. An auditor can still read what is
   left, and lines that cannot be read are shown as that. Anyone who can reach the
-  service can add refusals to the log, so put a rate limit in front of it.
+  service can add refusals to the log, so put a rate limit in front of it. A search
+  refused early keeps the incident and case it named, as claims. If its body cannot
+  be read as JSON, only the refusal itself is kept.
 - **What the audit check cannot show.** The chain's starting value is public, so
   whoever can write the log can rebuild all of it. What stops that is keeping the
   second file (`VIFLAP_AUDIT_HEAD`) where they cannot write. The Compose file does
@@ -337,7 +339,9 @@ Verify an audit chain without going through the service that wrote it:
 viflap verify-audit ./data/audit/audit.jsonl
 ```
 
-It says whether the end was checked too. Pass `--head` if the record of the last
+A pass means that the entries are consistent, not that they are original: see
+"What the audit check cannot show" above. The command says whether the end was
+checked too. Pass `--head` if the record of the last
 entry is kept somewhere else.
 
 Evaluate a score file and get speaker-level intervals:
@@ -368,7 +372,7 @@ Then, in a browser:
    considered. None can be compared, and the page says why for each kind of
    evidence.
 3. Sign out, sign in as the auditor, and find that search in the audit trail.
-   **Check the trail is whole** recomputes it from the first entry.
+   **Check the trail** recomputes it from the first entry.
 
 If port 8000 is taken, give `uvicorn` another with `--port`, and set
 `VIFLAP_API_TARGET` to the new address before starting the interface.

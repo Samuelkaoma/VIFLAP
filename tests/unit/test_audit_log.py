@@ -275,6 +275,59 @@ class TestAForgedLogIsNotVouchedFor:
         assert "consistent with each other" in said
         assert "cannot show" in said
 
+    @pytest.mark.parametrize("head", ["missing", "replaced"])
+    def test_a_forgery_that_passes_the_check_is_not_vouched_for_either(
+        self, path, tmp_path, capsys, head
+    ) -> None:
+        log = FileAuditLog(path)
+        _write(log, 5)
+        forged = FileAuditLog(tmp_path / "forged.jsonl")
+        _write(forged, 5, start=100)
+        path.write_bytes(forged.path.read_bytes())
+        if head == "missing":
+            log.head_path.unlink()
+        else:
+            log.head_path.write_bytes(forged.head_path.read_bytes())
+
+        assert main(["verify-audit", str(path)]) == 0
+        output = capsys.readouterr()
+        said = json.loads(output.out)["detail"]
+        assert "original" in said
+        assert "rebuil" in said or "both files" in said
+        assert "original" in output.err
+
+        restarted = FileAuditLog(path)
+        assert "original" in restarted.verify().detail
+
+    def test_an_empty_log_is_not_vouched_for(self, path) -> None:
+        """Deleting the log and its head together leaves nothing to compare."""
+        assert "removed" in verify_log(path).detail
+
+
+class TestAnImpossibleNumberIsDamageLikeAnyOther:
+    @pytest.mark.parametrize(
+        "head",
+        ['{"sequence": 1e999, "entry_hash": "x"}', "[" * 200_000],
+        ids=["infinite", "nested too deeply"],
+    )
+    def test_in_the_head(self, path, head, capsys) -> None:
+        log = FileAuditLog(path)
+        _write(log, 2)
+        log.head_path.write_text(head, encoding="utf-8")
+        assert main(["verify-audit", str(path)]) == 1
+        reopened = FileAuditLog(path)
+        assert len(reopened.query()) == 2
+        assert not reopened.verify().is_intact
+
+    def test_in_the_last_entry(self, path) -> None:
+        _write(FileAuditLog(path), 2)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write('{"sequence": 1e999, "entry_hash": "x"}\n')
+        reopened = FileAuditLog(path)
+        assert not reopened.verify().is_intact
+        with pytest.raises(AuditIntegrityError):
+            _write(reopened, 1)
+
 
 class TestAMalformedEntryIsShown:
     @pytest.mark.parametrize(

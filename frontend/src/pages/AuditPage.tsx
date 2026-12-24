@@ -1,4 +1,4 @@
-/** The record of what was asked, by whom, and whether that record is whole. */
+/** The record of what was asked, by whom, and whether that record holds together. */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -32,12 +32,12 @@ export const VerificationResult: React.FC<{ value: AuditVerification }> = ({ val
     : value.end_checked
       ? [
           'good',
-          'The trail is whole',
-          `All ${plural(value.n_entries, 'entry', 'entries')} follow from the first, and the last one is where the separate record says it should be. That means little if one person can change both.`,
+          'The trail agrees with its separate record',
+          `All ${plural(value.n_entries, 'entry', 'entries')} follow from the first, and the last one is where the separate record says it should be. This does not show the entries are original if one person could write both.`,
         ]
       : [
           'declined',
-          'The trail is in order, but its end is unproven',
+          'The entries are consistent, but nothing shows they are original',
           sentence(value.detail),
         ];
   return (
@@ -159,7 +159,7 @@ export const AuditPage: React.FC<Props> = ({ token, onSignedOut }) => {
           disabled={check.state.phase === 'waiting'}
           onClick={() => void check.run(() => client.verifyAudit())}
         >
-          Check the trail is whole
+          Check the trail
         </button>
       </header>
 

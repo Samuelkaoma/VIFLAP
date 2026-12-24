@@ -259,8 +259,18 @@ describe('checking the trail', () => {
     const shown = text(
       <VerificationResult value={{ ...base, is_intact: true, end_checked: false }} />,
     );
-    expect(shown).not.toContain('The trail is whole');
-    expect(shown).toContain('unproven');
+    expect(shown).toContain('nothing shows they are original');
+    expect(shown).not.toMatch(/whole|in order/);
+  });
+
+  it('claims agreement and no more when the separate record matches', () => {
+    // A forger who can write both files produces exactly this.
+    const shown = text(
+      <VerificationResult value={{ ...base, is_intact: true, end_checked: true }} />,
+    );
+    expect(shown).toContain('The trail agrees with its separate record');
+    expect(shown).toContain('does not show the entries are original');
+    expect(shown).not.toMatch(/whole|in order/);
   });
 
   it('says where a damaged trail breaks', () => {

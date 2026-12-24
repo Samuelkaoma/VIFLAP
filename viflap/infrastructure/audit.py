@@ -122,7 +122,7 @@ def _read_head(path: Path) -> _Head | None:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
         return _Head(int(payload["sequence"]), str(payload["entry_hash"]))
-    except (ValueError, KeyError, TypeError) as exc:
+    except (ValueError, KeyError, TypeError, OverflowError, RecursionError) as exc:
         raise AuditIntegrityError(
             "the recorded head of the audit log is unreadable", path=str(path)
         ) from exc
@@ -200,6 +200,14 @@ def verify_log(path: Path, head_path: Path | None = None) -> ChainVerification:
     return _verify_chain(path, head)
 
 
+#: Said with every pass that had nothing separate to compare the log with. Passing
+#: means the entries fit together, and a forger's entries fit together too.
+_NOT_SHOWN_ORIGINAL = (
+    "Nor can it show that any entry is original: whoever can write the file can "
+    "rebuild all of it"
+)
+
+
 def _verify_chain(
     path: Path, head: _Head | None, max_bytes: int | None = None
 ) -> ChainVerification:
@@ -209,7 +217,8 @@ def _verify_chain(
     investigation knows where to start. The entries before that point are
     consistent with each other. That does not show they are original: the
     starting value is public, so whoever can write the file can rebuild all of
-    them. Only a copy or a head they could not reach can show more.
+    them. Only a copy or a head they could not reach can show more. The same
+    holds for a log that passes, so ``is_intact`` means consistent, not original.
 
     ``max_bytes`` stops at the size the log had when the check began, so entries
     being appended meanwhile are not mistaken for damage.
@@ -276,11 +285,12 @@ def _verify_chain(
             is_intact=True,
             n_entries=count,
             detail=(
-                "all entries verify against genesis, but there is no recorded head "
-                "to compare the end with, so this cannot show whether later entries "
-                "were removed"
+                f"the entries are consistent with each other, but there is no recorded "
+                f"head to compare the end with, so this cannot show whether later "
+                f"entries were removed. {_NOT_SHOWN_ORIGINAL}"
                 if count
-                else "log is empty"
+                else "the log is empty, and would look the same if it had been removed "
+                "together with its recorded head"
             ),
         )
     if count < head.sequence:
@@ -300,15 +310,20 @@ def _verify_chain(
             is_intact=True,
             n_entries=count,
             detail=(
-                f"all entries verify against genesis, but at entry {unproven_at} the "
-                f"record of where the log ended was missing, so entries removed just "
-                f"before that point would not show"
+                f"the entries are consistent with each other, but at entry "
+                f"{unproven_at} the record of where the log ended was missing, so "
+                f"entries removed just before that point would not show. "
+                f"{_NOT_SHOWN_ORIGINAL}"
             ),
         )
     return ChainVerification(
         is_intact=True,
         n_entries=count,
-        detail="all entries verify against genesis, and the end agrees with the recorded head",
+        detail=(
+            "the entries are consistent with each other, and the end agrees with the "
+            "recorded head. This does not show that any entry is original if one person "
+            "could write both files"
+        ),
         end_checked=True,
     )
 
@@ -434,7 +449,7 @@ class FileAuditLog:
         try:
             record = _parse(line)
             return str(record["entry_hash"]), int(record["sequence"])
-        except (KeyError, ValueError, TypeError) as exc:
+        except (KeyError, ValueError, TypeError, OverflowError) as exc:
             raise AuditIntegrityError(
                 "an entry needed to continue the audit log is unreadable, and "
                 "appending would silently start a second chain",

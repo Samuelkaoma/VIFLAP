@@ -304,13 +304,18 @@ class ChainVerification:
     """Result of verifying the audit chain's integrity."""
 
     is_intact: bool
+    """Whether the entries are consistent with each other, and with the recorded head
+    where there is one. **Not** whether they are original: whoever can write the
+    files can rebuild both, and the result passes."""
+
     n_entries: int
     first_broken_index: int | None = None
     detail: str = ""
     end_checked: bool = False
     """Whether the end of the log was compared with a separately kept record of
-    where it should be. Without that, entries cut from the end go unnoticed:
-    what is left is a shorter chain that verifies perfectly."""
+    where it should be. Without that, entries cut from the end go unnoticed, and so
+    does a log rebuilt from the start: either is a chain that verifies perfectly.
+    With it, both go unnoticed only if the same person could write both files."""
 
 
 @runtime_checkable

@@ -65,6 +65,13 @@ def _verify_audit(arguments: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    # Said for a pass as well. "intact" is what a hurried reader takes away, and a
+    # rebuilt log is intact in that sense.
+    print(
+        "\nThe entries are consistent. That does not show they are original: whoever "
+        "can write the log and its head file can rebuild both.",
+        file=sys.stderr,
+    )
     return 0
 
 

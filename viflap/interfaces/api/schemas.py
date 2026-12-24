@@ -238,12 +238,15 @@ class AuditVerificationResponse(_Base):
     """The result of verifying the audit chain."""
 
     is_intact: bool
+    """Whether the entries are consistent. Not whether they are original: whoever can
+    write the log and its recorded head can rebuild both."""
+
     n_entries: int
     first_broken_index: int | None = None
     detail: str
     end_checked: bool
     """Whether the end of the log was checked against a separately kept record.
-    Without that, entries cut from the end would go unnoticed."""
+    Without that, a log cut at the end or rebuilt from the start goes unnoticed."""
 
 
 class SessionResponse(_Base):
@@ -286,6 +289,8 @@ class HealthResponse(_Base):
     """Given only to a caller who is signed in, like ``audit_entries``."""
 
     audit_chain_intact: bool
+    """Whether the trail is consistent, which does not show that it is original."""
+
     audit_entries: int | None
     audit_checked_at: str
     case_reference_format: str
