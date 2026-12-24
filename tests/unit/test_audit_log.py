@@ -6,6 +6,7 @@ detect entries cut from the end, because what is left is a valid shorter chain.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from datetime import UTC, datetime, timedelta
@@ -90,15 +91,21 @@ class TestACutTailIsNoticed:
         path.write_bytes(forged.path.read_bytes())
         assert not verify_log(path, log.head_path).is_intact
 
-    def test_a_longer_log_than_the_recorded_head_is_fine(self, path) -> None:
-        """A crash can land between writing the entry and recording the head."""
+    def test_a_crash_before_the_head_was_written_still_starts(self, path) -> None:
+        """It is told as it is: nothing separate vouches for the last entry."""
         log = FileAuditLog(path)
         _write(log, 3)
         head = log.head_path.read_bytes()
         _write(log, 1, start=3)
         log.head_path.write_bytes(head)
-        assert verify_log(path, log.head_path).is_intact
-        FileAuditLog(path)
+        result = verify_log(path, log.head_path)
+        assert result.is_intact
+        assert not result.end_checked
+        assert "names entry 3, while the log has 4" in result.detail
+
+        restarted = FileAuditLog(path)
+        _write(restarted, 1, start=4)
+        assert restarted.verify().is_intact
 
     def test_the_head_can_be_kept_somewhere_else(self, path, tmp_path) -> None:
         elsewhere = tmp_path / "custody" / "head.json"
@@ -292,16 +299,141 @@ class TestAForgedLogIsNotVouchedFor:
         assert main(["verify-audit", str(path)]) == 0
         output = capsys.readouterr()
         said = json.loads(output.out)["detail"]
-        assert "original" in said
-        assert "rebuil" in said or "both files" in said
-        assert "original" in output.err
+        limit = (
+            "Nor can it show that any entry is original"
+            if head == "missing"
+            else "does not show that any entry is original"
+        )
+        assert limit in said
+        assert "does not show they are original" in output.err
 
         restarted = FileAuditLog(path)
-        assert "original" in restarted.verify().detail
+        assert limit in restarted.verify().detail
 
     def test_an_empty_log_is_not_vouched_for(self, path) -> None:
         """Deleting the log and its head together leaves nothing to compare."""
         assert "removed" in verify_log(path).detail
+
+
+def _add_forged(path, count: int) -> None:
+    """Extend a log without its service or its head. The method is public."""
+    last = json.loads(path.read_bytes().splitlines()[-1])
+    previous = last.pop("entry_hash")
+    with path.open("ab") as handle:
+        for position in range(last["sequence"] + 1, last["sequence"] + 1 + count):
+            body = {**last, "sequence": position, "action": "search_database"}
+            text = previous + canonical_json(body)
+            previous = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            line = canonical_json({**body, "entry_hash": previous})
+            handle.write(line.encode("utf-8") + b"\n")
+
+
+class TestEntriesAfterTheRecordedEndAreNotVouchedFor:
+    """The forger needs to write only the log; the head stays out of reach."""
+
+    def test_the_command_says_which_ones(self, path, tmp_path, capsys) -> None:
+        head = tmp_path / "custody" / "head.json"
+        _write(FileAuditLog(path, head_path=head), 5)
+        _add_forged(path, 5)
+        assert main(["verify-audit", str(path), "--head", str(head)]) == 0
+        output = capsys.readouterr()
+        report = json.loads(output.out)
+        assert report["entries"] == 10
+        assert report["end_checked"] is False
+        assert "names entry 5, while the log has 10" in report["detail"]
+        assert "Nothing vouches for the entries after 5" in report["detail"]
+        assert "agrees" not in report["detail"]
+        assert "whoever can write the log could have added" in output.err
+
+    def test_the_running_service_calls_it_damage(self, path) -> None:
+        log = FileAuditLog(path)
+        _write(log, 5)
+        _add_forged(path, 2)
+        for _ in range(2):
+            result = log.verify()
+            assert not result.is_intact
+            assert "did not write" in result.detail
+        with pytest.raises(AuditIntegrityError):
+            _write(log, 1)
+
+    def test_a_restart_records_it_for_good(self, path) -> None:
+        log = FileAuditLog(path)
+        _write(log, 5)
+        _add_forged(path, 5)
+        restarted = FileAuditLog(path)
+        noted = restarted.query()[0]
+        assert noted.action == "audit_head_behind"
+        assert noted.parameters == {"recorded_entry": 5, "entries_found": 10}
+
+        _write(restarted, 3, start=20)
+        _write(FileAuditLog(path), 1, start=30)
+        for result in (FileAuditLog(path).verify(), verify_log(path)):
+            assert result.is_intact
+            assert not result.end_checked
+            assert "at entry 11" in result.detail
+            assert "entries after 5, up to 10" in result.detail
+
+    def test_later_crashes_do_not_push_it_out_of_the_result(self, path) -> None:
+        _write(FileAuditLog(path), 2)
+        for _ in range(5):
+            _add_forged(path, 1)
+            FileAuditLog(path)
+        assert "Older notes like these are at entries 4, 6" in verify_log(path).detail
+
+    @pytest.mark.parametrize("head", ["behind", "missing"])
+    def test_a_half_written_line_does_not_hide_it(self, path, head) -> None:
+        """The repair is an entry too, and it must not be the first to move the head."""
+        log = FileAuditLog(path)
+        _write(log, 3)
+        _add_forged(path, 1)
+        if head == "missing":
+            log.head_path.unlink()
+        with path.open("ab") as handle:
+            handle.write(b'{"action":"comp')
+        repaired, noted = FileAuditLog(path).query(limit=2)
+        assert noted.action == f"audit_head_{head}"
+        assert repaired.action == "audit_tail_repaired"
+
+    def test_a_head_that_could_not_be_written_is_not_said_to_agree(
+        self, path, monkeypatch
+    ) -> None:
+        log = FileAuditLog(path)
+        _write(log, 3)
+
+        def full(*_: object) -> None:
+            raise OSError("disk full")
+
+        with monkeypatch.context() as patch:
+            patch.setattr("viflap.infrastructure.audit._write_head", full)
+            with pytest.raises(OSError, match="disk full"):
+                _write(log, 1)
+        result = log.verify()
+        assert result.is_intact
+        assert not result.end_checked
+        assert "names entry 3, while the log has 4" in result.detail
+
+
+class TestTextThatIsNotValidUnicodeIsStillRecorded:
+    def test_wherever_it_is(self, path) -> None:
+        bad = "x\ud800"
+        log = FileAuditLog(path)
+        log.record(
+            AuditRecord(
+                timestamp=datetime(2026, 1, 1, tzinfo=UTC),
+                actor_id=bad,
+                actor_roles=(bad,),
+                action=bad,
+                case_reference=bad,
+                parameters={bad: bad, "nested": {"list": [bad, 3, None]}},
+                outcome=bad,
+            )
+        )
+        (entry,) = log.query()
+        safe = "x\\ud800"
+        assert entry.actor_id == safe
+        assert entry.parameters == {safe: safe, "nested": {"list": [safe, 3, None]}}
+        assert log.verify().is_intact
+        assert verify_log(path).end_checked
 
 
 class TestAnImpossibleNumberIsDamageLikeAnyOther:

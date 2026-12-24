@@ -192,6 +192,7 @@ const ACTIONS: Record<string, string> = {
   load_demonstration: 'Loaded the demonstration',
   load_corpus: 'Loaded recordings',
   audit_tail_repaired: 'Set aside a half-written entry',
+  audit_head_behind: 'Found entries after the recorded end',
   audit_head_missing: 'Found no record of where the trail ended',
   retention_delete: 'Deleted expired data',
   retention_sweep: 'Checked for expired data',

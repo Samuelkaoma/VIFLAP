@@ -315,6 +315,8 @@ class ChainVerification:
     """Whether the end of the log was compared with a separately kept record of
     where it should be. Without that, entries cut from the end go unnoticed, and so
     does a log rebuilt from the start: either is a chain that verifies perfectly.
+    Also false if the log goes on past that record, or once did: ``detail`` then
+    says which entries nothing vouches for.
     With it, both go unnoticed only if the same person could write both files."""
 
 

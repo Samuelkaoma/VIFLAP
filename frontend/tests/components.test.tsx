@@ -263,6 +263,18 @@ describe('checking the trail', () => {
     expect(shown).not.toMatch(/whole|in order/);
   });
 
+  it('says which entries nothing vouches for', () => {
+    const detail = 'nothing vouches for the entries after 5';
+    const shown = text(
+      <VerificationResult
+        value={{ ...base, is_intact: true, end_checked: false, detail }}
+      />,
+    );
+    expect(shown).toContain('Nothing vouches for the entries after 5');
+    expect(shown).not.toContain('agrees');
+    expect(actionName('audit_head_behind')).toBe('Found entries after the recorded end');
+  });
+
   it('claims agreement and no more when the separate record matches', () => {
     // A forger who can write both files produces exactly this.
     const shown = text(

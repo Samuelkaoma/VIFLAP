@@ -265,7 +265,11 @@ These are capabilities the software lacks, not rules it is expected to follow.
   whoever can write the log can rebuild all of it. What stops that is keeping the
   second file (`VIFLAP_AUDIT_HEAD`) where they cannot write. The Compose file does
   *not* do that: it uses two volumes, but one service writes both. If both files are
-  deleted together, what is left looks like a new log. Starting up checks only the end
+  deleted together, what is left looks like a new log. Someone who can write only the
+  log can still add entries at its end while the service is stopped. On starting, the
+  service records that the log had gone past its second file, and from then on every
+  check names the entries nothing vouches for. A crash can cause the same, and the log
+  cannot tell which it was. Starting up checks only the end
   of the log, so an altered entry further back goes unnoticed until someone opens the
   interface, calls `/health` or runs `verify-audit`. Schedule one of those.
 - **Enforced retention.** Deletion is logged *before* it happens. Audit entries

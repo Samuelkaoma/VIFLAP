@@ -100,6 +100,11 @@ def canonical_json(payload: Mapping[str, Any]) -> str:
 #: From then on its end cannot be vouched for, however many entries follow.
 _HEAD_MISSING = "audit_head_missing"
 
+#: Written when a log is opened and goes on past the entry its head names. A crash
+#: between writing an entry and its head does that, and so does someone who can
+#: write the log and not the head. Nothing here can tell the two apart.
+_HEAD_BEHIND = "audit_head_behind"
+
 #: Stands in, when the log is read, for a line that is not an entry.
 UNREADABLE_ENTRY = "unreadable_entry"
 
@@ -169,6 +174,21 @@ def _readable(value: object) -> str:
     return str(value).encode("utf-8", "backslashreplace").decode("utf-8")
 
 
+def _recordable(value: object) -> object:
+    """The same value with all its text safe to write.
+
+    JSON may carry half of a Unicode pair, which cannot be written as UTF-8. A
+    caller who sent one could otherwise keep their own refusal out of the log.
+    """
+    if value is None or isinstance(value, bool | int | float):
+        return value
+    if isinstance(value, Mapping):
+        return {_readable(key): _recordable(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_recordable(item) for item in value]
+    return _readable(value)
+
+
 def _as_record(payload: Mapping[str, Any], position: int) -> AuditRecord:
     """Raises ``ValueError``, ``KeyError``, ``TypeError`` or ``AttributeError``."""
     timestamp = datetime.fromisoformat(payload["timestamp"])
@@ -208,8 +228,19 @@ _NOT_SHOWN_ORIGINAL = (
 )
 
 
+#: How many gaps one result spells out.
+_GAPS_SHOWN = 3
+
+
+def _unvouched(recorded: object, found: object) -> str:
+    return (
+        f"Nothing vouches for the entries after {recorded}, up to {found}: a crash can "
+        f"leave them so, and anyone who can write the log could have added them"
+    )
+
+
 def _verify_chain(
-    path: Path, head: _Head | None, max_bytes: int | None = None
+    path: Path, head: _Head | None, max_bytes: int | None = None, exact: bool = False
 ) -> ChainVerification:
     """Recompute the chain from the genesis value and compare its end with ``head``.
 
@@ -221,7 +252,9 @@ def _verify_chain(
     holds for a log that passes, so ``is_intact`` means consistent, not original.
 
     ``max_bytes`` stops at the size the log had when the check began, so entries
-    being appended meanwhile are not mistaken for damage.
+    being appended meanwhile are not mistaken for damage. ``exact`` is for a caller
+    that knows ``head`` is the last entry written, so that anything after it came
+    from somewhere else.
     """
 
     def broken(index: int, detail: str) -> ChainVerification:
@@ -237,7 +270,7 @@ def _verify_chain(
     count = 0
     consumed = 0
     head_hash: str | None = None
-    unproven_at: int | None = None
+    gaps: list[tuple[int, str]] = []
 
     if path.exists():
         with path.open("rb") as handle:
@@ -276,7 +309,26 @@ def _verify_chain(
                 previous = stored
                 count += 1
                 if record.get("action") == _HEAD_MISSING:
-                    unproven_at = count
+                    gaps.append(
+                        (
+                            count,
+                            f"at entry {count} the record of where the log ended was "
+                            f"missing, so entries removed just before that point would not "
+                            f"show. {_NOT_SHOWN_ORIGINAL}",
+                        )
+                    )
+                if record.get("action") == _HEAD_BEHIND:
+                    noted = record.get("parameters")
+                    noted = noted if isinstance(noted, dict) else {}
+                    recorded = _readable(noted.get("recorded_entry", "an unknown one"))
+                    found = _readable(noted.get("entries_found", count - 1))
+                    gaps.append(
+                        (
+                            count,
+                            f"at entry {count} the log was found to go on past its "
+                            f"recorded head. {_unvouched(recorded, found)}",
+                        )
+                    )
                 if head is not None and count == head.sequence:
                     head_hash = stored
 
@@ -305,15 +357,31 @@ def _verify_chain(
             f"entry {head.sequence} is not the entry recorded there; the log has "
             f"been rewritten",
         )
-    if unproven_at is not None:
+    if count > head.sequence:
+        if exact:
+            return broken(
+                head.sequence,
+                f"the log has {count} entries, but this service did not write the ones "
+                f"after {head.sequence}; something else added them",
+            )
+        gaps.append(
+            (
+                count,
+                f"the recorded head names entry {head.sequence}, while the log has {count}. "
+                f"{_unvouched(head.sequence, count)}",
+            )
+        )
+    if gaps:
+        # The newest are spelled out. The rest are named by position, never dropped,
+        # so that later crashes cannot push a forgery out of the result.
+        shown = ". Also, ".join(text for _, text in reversed(gaps[-_GAPS_SHOWN:]))
+        older = ", ".join(str(position) for position, _ in gaps[:-_GAPS_SHOWN])
         return ChainVerification(
             is_intact=True,
             n_entries=count,
             detail=(
-                f"the entries are consistent with each other, but at entry "
-                f"{unproven_at} the record of where the log ended was missing, so "
-                f"entries removed just before that point would not show. "
-                f"{_NOT_SHOWN_ORIGINAL}"
+                f"the entries are consistent with each other, but {shown}"
+                + (f". Older notes like these are at entries {older}" if older else "")
             ),
         )
     return ChainVerification(
@@ -372,11 +440,18 @@ class FileAuditLog:
             self._breach = exc
         if not self._takes_entries():
             return
-        had_entries = self._sequence > 0
-        if fragment:
-            self._set_fragment_aside(fragment)
-        if had_entries and head is None:
-            self._record_own(_HEAD_MISSING, {"entries_found": self._sequence})
+        # The first entry written from here on moves the head, and with it the only
+        # sign that it was missing or behind. So that is noted before a repair is.
+        repair = self._set_fragment_aside(fragment) if fragment else None
+        found = self._sequence
+        if found and head is None:
+            self._record_own(_HEAD_MISSING, {"entries_found": found})
+        elif head is not None and found > head.sequence:
+            self._record_own(
+                _HEAD_BEHIND, {"recorded_entry": head.sequence, "entries_found": found}
+            )
+        if repair:
+            self._record_own("audit_tail_repaired", repair)
 
     def _takes_entries(self) -> bool:
         return self._breach is None
@@ -456,12 +531,12 @@ class FileAuditLog:
                 path=str(self._path),
             ) from exc
 
-    def _set_fragment_aside(self, fragment: bytes) -> None:
+    def _set_fragment_aside(self, fragment: bytes) -> dict[str, Any]:
         """Recover from a write the machine did not finish.
 
         ``record`` returns only once an entry is on disk, so a half-written line
         belongs to an operation nobody was told had been recorded. The bytes are
-        kept in a file of their own, and the repair is itself an entry.
+        kept in a file of their own. Returns what the entry about the repair says.
         """
         digest = hashlib.sha256(fragment).hexdigest()
         kept = self._path.with_name(f"{self._path.name}.fragment-{digest[:12]}")
@@ -473,14 +548,11 @@ class FileAuditLog:
             handle.truncate(self._path.stat().st_size - len(fragment))
             handle.flush()
             os.fsync(handle.fileno())
-        self._record_own(
-            "audit_tail_repaired",
-            {
-                "fragment_file": kept.name,
-                "fragment_sha256": digest,
-                "fragment_bytes": len(fragment),
-            },
-        )
+        return {
+            "fragment_file": kept.name,
+            "fragment_sha256": digest,
+            "fragment_bytes": len(fragment),
+        }
 
     def _record_own(self, action: str, parameters: Mapping[str, Any]) -> None:
         """Record something the log did itself, not something a person asked for."""
@@ -561,12 +633,12 @@ class FileAuditLog:
         return {
             "sequence": sequence,
             "timestamp": timestamp.astimezone(UTC).isoformat(),
-            "actor_id": entry.actor_id,
-            "actor_roles": list(entry.actor_roles),
-            "action": entry.action,
-            "case_reference": entry.case_reference,
-            "parameters": dict(entry.parameters),
-            "outcome": entry.outcome,
+            "actor_id": _readable(entry.actor_id),
+            "actor_roles": [_readable(role) for role in entry.actor_roles],
+            "action": _readable(entry.action),
+            "case_reference": _readable(entry.case_reference),
+            "parameters": _recordable(entry.parameters),
+            "outcome": _readable(entry.outcome),
         }
 
     def verify(self) -> ChainVerification:
@@ -591,9 +663,16 @@ class FileAuditLog:
             problem = "the separate record of where the log ends was removed or changed"
 
         # A damaged log is held to what was recorded, not to what is left of it.
+        # Otherwise this service knows every entry it wrote, so any other is damage.
         result = _verify_chain(
-            self._path, expected if breach is None else recorded_head, max_bytes=size
+            self._path,
+            expected if breach is None else recorded_head,
+            max_bytes=size,
+            exact=breach is None or recorded_head == expected,
         )
+        if result.is_intact and breach is None and recorded_head != expected:
+            # The last head could not be written, so the file does not vouch for the end.
+            result = _verify_chain(self._path, recorded_head, max_bytes=size)
         if result.is_intact and (breach is not None or problem):
             result = ChainVerification(
                 is_intact=False,

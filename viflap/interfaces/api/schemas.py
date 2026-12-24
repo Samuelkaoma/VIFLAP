@@ -246,7 +246,8 @@ class AuditVerificationResponse(_Base):
     detail: str
     end_checked: bool
     """Whether the end of the log was checked against a separately kept record.
-    Without that, a log cut at the end or rebuilt from the start goes unnoticed."""
+    Without that, a log cut at the end or rebuilt from the start goes unnoticed. False
+    too if the log goes on, or once went on, past what that record names."""
 
 
 class SessionResponse(_Base):
