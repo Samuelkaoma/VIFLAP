@@ -267,8 +267,8 @@ These are capabilities the software lacks, not rules it is expected to follow.
   *not* do that: it uses two volumes, but one service writes both. If both files are
   deleted together, what is left looks like a new log. Someone who can write only the
   log can still add entries at its end while the service is stopped. On starting, the
-  service records that the log had gone past its second file, and from then on every
-  check points to that note. A crash can cause the same, and the log
+  service records that the log had gone past its second file, and from then on the
+  audit page and `verify-audit` point to that note. `/health` does not. A crash can cause the same, and the log
   cannot tell which it was. Starting up checks only the end
   of the log, so an altered entry further back goes unnoticed until someone opens the
   interface, calls `/health` or runs `verify-audit`. Schedule one of those.

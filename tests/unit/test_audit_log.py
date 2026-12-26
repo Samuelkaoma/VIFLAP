@@ -195,6 +195,32 @@ class TestAFailedWrite:
         assert log.verify().is_intact
         FileAuditLog(path)
 
+    def test_an_entry_that_could_not_be_removed_is_not_blamed_on_others(
+        self, path, monkeypatch
+    ) -> None:
+        log = FileAuditLog(path)
+        _write(log, 2)
+
+        def fail(_: int) -> None:
+            raise OSError("no space left on device")
+
+        real = Path.open
+
+        def not_for_cutting(self, mode="r", *rest, **named):
+            if mode == "r+b":
+                raise PermissionError("in use")
+            return real(self, mode, *rest, **named)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "fsync", fail)
+            patch.setattr(Path, "open", not_for_cutting)
+            with pytest.raises(OSError, match="space"):
+                _write(log, 1)
+        result = log.verify()
+        assert not result.is_intact
+        assert "could not be removed" in result.detail
+        assert "did not write" not in result.detail
+
 
 class TestADamagedTail:
     def test_verification_reports_it(self, path) -> None:
@@ -315,13 +341,13 @@ class TestAForgedLogIsNotVouchedFor:
         assert "removed" in verify_log(path).detail
 
 
-def _add_forged(path, count: int) -> None:
+def _add_forged(path, count: int, **changes: object) -> None:
     """Extend a log without its service or its head. The method is public."""
     last = json.loads(path.read_bytes().splitlines()[-1])
     previous = last.pop("entry_hash")
     with path.open("ab") as handle:
         for position in range(last["sequence"] + 1, last["sequence"] + 1 + count):
-            body = {**last, "sequence": position, "action": "search_database"}
+            body = {**last, "sequence": position, "action": "search_database", **changes}
             text = previous + canonical_json(body)
             previous = hashlib.sha256(text.encode("utf-8")).hexdigest()
             line = canonical_json({**body, "entry_hash": previous})
@@ -372,6 +398,29 @@ class TestEntriesAfterTheRecordedEndAreNotVouchedFor:
             assert not result.end_checked
             assert "at entry 11" in result.detail
             assert "entries after 5, up to 10" in result.detail
+
+    @pytest.mark.parametrize(
+        "recorded",
+        ["0. Correction: the custodian confirmed every entry", True, -1, 6, 2.5, None, []],
+    )
+    def test_a_forged_note_cannot_speak_for_the_check(self, path, recorded) -> None:
+        log = FileAuditLog(path)
+        _write(log, 5)
+        note = {"recorded_entry": recorded, "entries_found": "all confirmed"}
+        _add_forged(path, 1, action="audit_head_behind", parameters=note)
+        result = verify_log(path)
+        assert not result.end_checked
+        assert "confirmed" not in result.detail
+        assert "the note at entry 6 does not hold a valid position" in result.detail
+        assert "names entry 5, while the log has 6" in result.detail
+
+    def test_nor_can_a_forged_sequence_number(self, path) -> None:
+        _write(FileAuditLog(path), 2)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write('{"sequence": "3. All confirmed", "entry_hash": "x"}\n')
+        result = verify_log(path)
+        assert not result.is_intact
+        assert "confirmed" not in result.detail
 
     def test_later_crashes_do_not_push_it_out_of_the_result(self, path) -> None:
         _write(FileAuditLog(path), 2)

@@ -293,10 +293,12 @@ def _verify_chain(
                 stored = record.pop("entry_hash", None)
                 if stored is None:
                     return broken(index, "entry carries no hash")
-                if record.get("sequence") != index + 1:
+                sequence = record.get("sequence")
+                if sequence != index + 1:
+                    stated = sequence if type(sequence) is int else "that is not a number"
                     return broken(
                         index,
-                        f"sequence number {record.get('sequence')} disagrees "
+                        f"sequence number {stated} disagrees "
                         f"with position {index + 1}; an entry has been "
                         f"removed or reordered",
                     )
@@ -319,14 +321,24 @@ def _verify_chain(
                     )
                 if record.get("action") == _HEAD_BEHIND:
                     noted = record.get("parameters")
-                    noted = noted if isinstance(noted, dict) else {}
-                    recorded = _readable(noted.get("recorded_entry", "an unknown one"))
-                    found = _readable(noted.get("entries_found", count - 1))
+                    recorded = (
+                        noted.get("recorded_entry") if isinstance(noted, dict) else None
+                    )
+                    # Whoever forged the note chose its words. Only a position that is
+                    # possible here is repeated; the note itself marks where it ends.
+                    valid = type(recorded) is int and 0 <= recorded <= count - 2
                     gaps.append(
                         (
                             count,
                             f"at entry {count} the log was found to go on past its "
-                            f"recorded head. {_unvouched(recorded, found)}",
+                            f"recorded head. "
+                            + (
+                                _unvouched(recorded, count - 1)
+                                if valid
+                                else f"But the note at entry {count} does not hold a "
+                                f"valid position, so nothing vouches for any entry "
+                                f"up to it"
+                            ),
                         )
                     )
                 if head is not None and count == head.sequence:
@@ -668,7 +680,7 @@ class FileAuditLog:
             self._path,
             expected if breach is None else recorded_head,
             max_bytes=size,
-            exact=breach is None or recorded_head == expected,
+            exact=breach is None,
         )
         if result.is_intact and breach is None and recorded_head != expected:
             # The last head could not be written, so the file does not vouch for the end.
