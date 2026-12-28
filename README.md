@@ -114,9 +114,9 @@ has not been measured.
 
 It also withholds much genuine speech. In one run on 24 December 2026 it admitted 6
 of 24 genuine recordings, all from speakers it was not trained on, and could not
-decide about the other 18. The results document reports 71 of 80, but those 18
-speakers were never checked against the detector's training list. Nobody has shown
-yet whether that explains the difference.
+decide about the remaining recordings. The results document reports 71 of 80. Those
+80 came from 18 speakers who were never checked against the detector's training list.
+Nobody has shown yet whether that explains the difference.
 
 ---
 
@@ -240,17 +240,18 @@ These are capabilities the software lacks, not rules it is expected to follow.
 - **No live path.** Nothing accepts a stream, a socket or a partial buffer.
 - **No unbound operation.** Every operation takes a `CaseReference`, and the
   service refuses one it has no filed complaint for. Without a link to a real case
-  register, "filed" means that an incident was enrolled under it. **It does not
-  check that the complaint concerns the incidents asked for.** Anyone who may search
-  can reach every incident by naming any filed complaint. The trail records which one
-  they named.
+  register, "filed" means that an incident was enrolled under it. A search must start
+  from an incident filed under the case it names, and a comparison must include one.
+  The candidates can come from any case, because linking separate complaints is what a
+  search is for. [`docs/before-real-use.md`](docs/before-real-use.md) gives the reasons.
 - **Separation of duties.** Enrolment, query, export, audit and administration are
   distinct authorities; incompatible combinations cannot be assigned, because the
   `Principal` object refuses to exist. Each incompatible pair carries the specific
   risk it addresses.
 - **Verified identity.** The service accepts only a signed token, and records a
   name it could not verify as a claim. It does not sign people in: a deployment has
-  to supply the service that does. The demonstration lets anyone sign in as one of
+  to supply the service that does (see
+  [`docs/before-real-use.md`](docs/before-real-use.md)). The demonstration lets anyone sign in as one of
   two invented people, which protects nothing.
 - **Tamper-evident audit.** Hash-chained, append-only, fsync'd before
   acknowledgement, O(1) append. Refusals of every kind are recorded, and so is each
@@ -340,7 +341,7 @@ Results are in [`docs/H1-acoustic-results.md`](docs/H1-acoustic-results.md).
 Verify an audit chain without going through the service that wrote it:
 
 ```bash
-viflap verify-audit ./data/audit/audit.jsonl
+viflap verify-audit ./data/audit/demonstration.jsonl
 ```
 
 A pass means that the entries are consistent, not that they are original: see
@@ -395,7 +396,10 @@ would look just like a real deployment and mean nothing.
 
 ### See it with real voice comparisons
 
-This needs the trained models and both LibriSpeech parts on disk. It loads 933
+This needs four things that are not in the repository, and that the commands above do
+not make: `models/acoustic_pinned.npz`, `models/countermeasure_union.npz`,
+`data/reports/countermeasure_union.json` and `data/corpus/librispeech-360-full`.
+[`docs/HANDOFF.md`](docs/HANDOFF.md) describes each. It loads 933
 calibration recordings at once, which takes about 4 GB of free memory, and it can
 take a long time to start:
 
