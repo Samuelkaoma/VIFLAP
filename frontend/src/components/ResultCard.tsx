@@ -27,9 +27,16 @@ interface Props {
   result: ComparisonResult;
   domain: [number, number];
   rank?: number;
+  /** The incident a search began from. The card is then headed by the other one. */
+  startedFrom?: string;
 }
 
-export const ResultCard: React.FC<Props> = ({ result, domain, rank }) => {
+export const ResultCard: React.FC<Props> = ({ result, domain, rank, startedFrom }) => {
+  // The service orders a pair by reference, not by which one was asked about.
+  const [subject, other] =
+    startedFrom === result.incident_b
+      ? [result.incident_a, result.incident_b]
+      : [result.incident_b, result.incident_a];
   const undecided = result.interval_lower_log10 <= 0 && result.interval_upper_log10 >= 0;
   return (
     <article
@@ -39,9 +46,9 @@ export const ResultCard: React.FC<Props> = ({ result, domain, rank }) => {
       <header className="result__header">
         <h3 className="result__title">
           {rank !== undefined && <span className="result__rank">{rank}</span>}
-          <span className="id">{result.incident_b}</span>
+          <span className="id">{subject}</span>
           <span className="result__with">
-            compared with <span className="id">{result.incident_a}</span>
+            compared with <span className="id">{other}</span>
           </span>
         </h3>
         <ul className="tags">

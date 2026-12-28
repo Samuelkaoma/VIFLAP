@@ -71,7 +71,12 @@ export const SearchView: React.FC<{ results: SearchResults }> = ({ results }) =>
           <ol className="results">
             {results.results.map((result, index) => (
               <li key={`${result.incident_a}|${result.incident_b}`}>
-                <ResultCard result={result} rank={index + 1} domain={domain} />
+                <ResultCard
+                  result={result}
+                  rank={index + 1}
+                  domain={domain}
+                  startedFrom={results.probe_incident_id}
+                />
               </li>
             ))}
           </ol>

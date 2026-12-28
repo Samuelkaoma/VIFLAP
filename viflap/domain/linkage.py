@@ -93,8 +93,9 @@ class IncidentPair:
                 incident=self.first.value,
             )
         if self.second < self.first:
-            object.__setattr__(self, "first", self.second)
-            object.__setattr__(self, "second", self.first)
+            lower, higher = self.second, self.first
+            object.__setattr__(self, "first", lower)
+            object.__setattr__(self, "second", higher)
 
     @property
     def key(self) -> str:

@@ -138,6 +138,15 @@ describe('a result', () => {
     expect(shown).not.toContain('Still less likely than not');
   });
 
+  it('heads each card with the candidate, whichever way round the pair is', () => {
+    const low = { ...comparison(1), incident_a: 'A-1', incident_b: 'M-5' };
+    const high = { ...comparison(1), incident_a: 'M-5', incident_b: 'Z-9' };
+    const results = { ...search([low, high], []), probe_incident_id: 'M-5' };
+    const page = text(<SearchView results={results} />);
+    expect(page).toMatch(/A-1\s+compared with\s+M-5/);
+    expect(page).toMatch(/Z-9\s+compared with\s+M-5/);
+  });
+
   it('describes the evidence and not the actor', () => {
     expect(describeRatio(2)).toBe(
       'This evidence is about 100 times more probable if one actor was behind both incidents than if different actors were.',

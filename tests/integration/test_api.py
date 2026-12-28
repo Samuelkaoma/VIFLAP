@@ -86,7 +86,7 @@ def client(tmp_path: Path, clock) -> TestClient:
         SignatureComparator(stream, _calibrator(50 + index), f"sig-{stream.value}", 0.8)
         for index, stream in enumerate(STREAMS)
     ]
-    compare = CompareIncidents(comparators, _fusion(), audit, clock)
+    compare = CompareIncidents(comparators, _fusion(), audit, clock, unit_of_work.incidents)
     search = SearchDatabase(
         compare, unit_of_work.incidents, unit_of_work.evidence, audit, clock
     )
@@ -216,6 +216,39 @@ class TestComparisonResponse:
         )
         assert response.status_code == 200, response.text
         return response.json()
+
+    @pytest.mark.parametrize("actor", [0, 1])
+    def test_the_order_of_the_two_incidents_changes_nothing(self, client, actor) -> None:
+        """Asked for as (B, A), a pair used to become (A, A): an incident compared
+        with itself, which looks like very strong evidence."""
+
+        def compare(first: str, second: str) -> dict:
+            response = client.post(
+                "/api/v1/comparisons",
+                headers={**INVESTIGATOR, **CASE},
+                params={"incident_a": first, "incident_b": second},
+            )
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        lower, higher = "ZP-2025-00000", f"ZP-2025-0{actor}001"
+        forward, backward = compare(lower, higher), compare(higher, lower)
+        for answer in (forward, backward):
+            assert (answer["incident_a"], answer["incident_b"]) == (lower, higher)
+        assert backward["fused_log10_lr"] == pytest.approx(forward["fused_log10_lr"])
+
+    def test_a_search_names_every_candidate_it_ranks(self, client) -> None:
+        probe = "ZP-2025-01001"
+        body = client.post(
+            "/api/v1/searches",
+            headers=INVESTIGATOR,
+            json={"probe_incident_id": probe, "case_reference": "ZP-2025-01847"},
+        ).json()
+        assert body["results"]
+        assert all(probe in (r["incident_a"], r["incident_b"]) for r in body["results"])
+        named = [{r["incident_a"], r["incident_b"]} - {probe} for r in body["results"]]
+        assert all(len(other) == 1 for other in named)
+        assert len({min(other) for other in named}) == len(named)
 
     def test_a_likelihood_ratio_never_appears_without_its_prior(self, comparison) -> None:
         """The schema has no shape that omits it."""
