@@ -238,6 +238,37 @@ describe('requests that go wrong', () => {
     expect(refusal.isOutage).toBe(true);
   });
 
+  it.each([
+    [503, 'AuditIntegrityError', 'Work has stopped'],
+    [500, 'OutputConstraintViolation', 'The answer was withheld'],
+    [500, 'InterfaceError', 'The answer was withheld'],
+    [500, 'ViflapError', 'The service failed'],
+  ])('does not call an answer of %i %s no answer', (status, error_type, title) => {
+    const refusal = new ApiRefusal(status, {
+      error_type,
+      message: 'something went wrong',
+      context: {},
+      remedy: 'do this next',
+    });
+    const shown = text(<RefusalNotice refusal={refusal} onRetry={() => undefined} />);
+    expect(shown).toContain(title);
+    expect(shown).not.toContain('No answer');
+    expect(shown).not.toContain('Try again');
+    expect(shown).toContain('Do this next');
+  });
+
+  it('says that an incident belongs to another case, not that the case is wrong', () => {
+    const refusal = new ApiRefusal(403, {
+      error_type: 'IncidentOutsideCase',
+      message: 'the incident was not filed under this case',
+      context: { value: 'DEMO-2026-00005' },
+      remedy: 'Start from an incident filed under the case you name.',
+    });
+    const shown = text(<RefusalNotice refusal={refusal} />);
+    expect(shown).toContain('Not allowed');
+    expect(shown).toContain('Start from an incident filed under the case');
+  });
+
   it('shows why each kind of evidence was missing from a declined pair', () => {
     const refusal = new ApiRefusal(422, {
       error_type: 'NoContributingStreamError',

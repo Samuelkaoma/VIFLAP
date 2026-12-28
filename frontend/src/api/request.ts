@@ -29,9 +29,17 @@ export class ApiRefusal extends Error {
     return this.status === 401;
   }
 
-  /** Whether the service could not be reached or fell over. */
+  /**
+   * Whether no usable answer came back. A service that answers with a reason has
+   * answered, whatever the status, and asking again would not change it.
+   */
   get isOutage(): boolean {
-    return this.status === NO_ANSWER || this.status >= 500;
+    return this.detail.error_type === 'TransportError';
+  }
+
+  /** Whether the service answered that it could not do the work. */
+  get isFault(): boolean {
+    return !this.isOutage && this.status >= 500;
   }
 }
 

@@ -113,6 +113,20 @@ describe('server text is re-checked before it is rendered', () => {
     );
   });
 
+  it('rejects a reason for the prior before the page tries to draw it', async () => {
+    const result = {
+      verbal_summary: 'The evidence provides weak support for the proposition.',
+      caveats: [],
+      prior: { justification: 'Number identified from cell-site records' },
+    };
+    const spy = vi.fn().mockResolvedValue(jsonResponse(result));
+    const client = new ViflapClient('http://x', ANALYST, 'ZP-2025-01847', spy);
+
+    await expect(client.compare('a', 'b')).rejects.toBeInstanceOf(
+      OutputConstraintViolation,
+    );
+  });
+
   it('rejects a caveat that asserts identity', async () => {
     const result: Partial<ComparisonResult> = {
       verbal_summary: 'The evidence provides weak support for the proposition.',

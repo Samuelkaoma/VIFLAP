@@ -103,9 +103,12 @@ export const AuditPage: React.FC<Props> = ({ token, onSignedOut }) => {
   const next = useRequest<Loaded>(onSignedOut);
   const check = useRequest<AuditVerification>(onSignedOut);
   const runFirst = first.run;
+  const stopNext = next.stop;
 
   const load = useCallback(
     (filter: { actorId: string; caseReference: string }) => {
+      // Older entries still on their way belong to the last filter.
+      stopNext();
       setOlder({ entries: [], more: true });
       setApplied(filter);
       void runFirst(async () => {
@@ -113,7 +116,7 @@ export const AuditPage: React.FC<Props> = ({ token, onSignedOut }) => {
         return { entries, more: entries.length === PAGE };
       });
     },
-    [client, runFirst],
+    [client, runFirst, stopNext],
   );
 
   // Reading the trail is itself recorded, so it is read once on arrival and
@@ -135,10 +138,12 @@ export const AuditPage: React.FC<Props> = ({ token, onSignedOut }) => {
   const loadOlder = (): void => {
     const last = shown[shown.length - 1];
     if (!last) return;
-    void next.run(async () => {
+    void next.run(async (signal) => {
       const entries = await client.audit({ ...applied, before: last.sequence, limit: PAGE });
       const page = { entries, more: entries.length === PAGE };
-      setOlder((held) => ({ entries: [...held.entries, ...entries], more: page.more }));
+      if (!signal.aborted) {
+        setOlder((held) => ({ entries: [...held.entries, ...entries], more: page.more }));
+      }
       return page;
     });
   };
@@ -251,7 +256,11 @@ export const AuditPage: React.FC<Props> = ({ token, onSignedOut }) => {
         </button>
       )}
       {shown.length > 0 && !more && (
-        <p className="section-intro">That is the beginning of the trail.</p>
+        <p className="section-intro">
+          {applied.actorId || applied.caseReference
+            ? 'There are no older entries for that person or case.'
+            : 'That is the beginning of the trail.'}
+        </p>
       )}
     </div>
   );

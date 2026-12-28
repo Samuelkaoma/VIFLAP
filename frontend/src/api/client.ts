@@ -133,6 +133,9 @@ export class ViflapClient {
     result.caveats.forEach((caveat, index) =>
       assertPermitted(caveat, `api.comparison.caveat[${index}]`),
     );
+    // The card shows this too. Refused here, it becomes a message; refused while
+    // drawing, it would take the whole page with it.
+    assertPermitted(result.prior?.justification ?? '', 'api.comparison.prior');
     return result;
   }
 }

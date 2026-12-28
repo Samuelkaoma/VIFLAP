@@ -84,7 +84,7 @@ export const RestrictionFields: React.FC<{
     <details className="restriction">
       <summary>Narrow who it could have been{started ? ' (in use)' : ''}</summary>
       <p className="field__help">
-        Use this only if other evidence limits the possibilities. It raises every
+        Use this only if other evidence limits the possibilities. It changes every
         probability shown, and it is recorded under your name with your reason.
       </p>
       <Field

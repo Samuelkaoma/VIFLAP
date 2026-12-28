@@ -7,8 +7,15 @@ import { sentence } from '../domain';
 import { assertPermitted } from '../safety/language';
 import { StreamBreakdown } from './StreamBreakdown';
 
+const FAULTS: Record<string, string> = {
+  AuditIntegrityError: 'Work has stopped',
+  OutputConstraintViolation: 'The answer was withheld',
+  InterfaceError: 'The answer was withheld',
+};
+
 function headline(refusal: ApiRefusal): string {
   if (refusal.isOutage) return 'No answer from the service';
+  if (refusal.isFault) return FAULTS[refusal.detail.error_type] ?? 'The service failed';
   if (refusal.isSignedOut) return 'Sign in again';
   if (refusal.isGovernance) return 'Not allowed';
   if (refusal.isDeclined) return 'No result can be given';
