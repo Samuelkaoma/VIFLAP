@@ -99,13 +99,15 @@ class TestADemonstrationSearchCompletes:
 
     def test_the_examples_it_offers_work(self, client, investigator):
         offered = client.get("/api/v1/demonstration").json()
-        response = _search(
-            client,
-            investigator,
-            probe=offered["example_incidents"][0],
-            case=offered["example_case_reference"],
-        )
-        assert response.status_code == 200
+        assert len(offered["example_incidents"]) >= 2
+        for probe in offered["example_incidents"]:
+            response = _search(
+                client,
+                investigator,
+                probe=probe,
+                case=offered["example_case_reference"],
+            )
+            assert response.status_code == 200, probe
 
 
 class TestAnOperationStartsFromItsOwnCase:
@@ -196,6 +198,7 @@ class TestAReasonIsCheckedBeforeTheWork:
             },
         )
         assert response.status_code == 400
+        assert response.json()["context"]["value"] == "identified"
 
 
 class TestIdentityIsVerified:

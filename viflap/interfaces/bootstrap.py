@@ -142,7 +142,11 @@ def build_container(
     clock = SystemClock()
 
     compare = CompareIncidents(
-        comparators=list(comparators), fusion=fusion, audit=audit, clock=clock
+        comparators=list(comparators),
+        fusion=fusion,
+        audit=audit,
+        clock=clock,
+        incidents=unit_of_work.incidents,
     )
     search = SearchDatabase(
         comparison=compare,
@@ -222,7 +226,8 @@ def build_demonstration_container(
             sign_in=identities,
             example_case_reference=DEMONSTRATION_CASE,
             example_incidents=tuple(
-                _demonstration_id(index) for index in range(len(DEMONSTRATION_INCIDENTS))
+                _demonstration_id(index)
+                for index in range(len(DEMONSTRATION_INCIDENTS) // 2)
             ),
         ),
     )

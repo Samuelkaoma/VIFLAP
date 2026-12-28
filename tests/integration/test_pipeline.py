@@ -106,7 +106,9 @@ def system(tmp_path: Path, clock):
         )
         for index, stream in enumerate(STREAMS)
     ]
-    compare = CompareIncidents(comparators, _fitted_fusion(), audit, clock)
+    compare = CompareIncidents(
+        comparators, _fitted_fusion(), audit, clock, unit_of_work.incidents
+    )
     search = SearchDatabase(
         compare, unit_of_work.incidents, unit_of_work.evidence, audit, clock
     )

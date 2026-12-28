@@ -597,6 +597,7 @@ def assemble(incidents: Sequence[Incident], audit_path: Path) -> AssembledSystem
         ),
         audit,
         clock,
+        unit_of_work.incidents,
     )
     return AssembledSystem(
         ingest=IngestIncident(

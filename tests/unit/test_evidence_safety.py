@@ -15,8 +15,12 @@ from viflap.analysis.calibration.calibrators import LogisticCalibrator
 from viflap.analysis.fusion.base import FusionObservation, FusionTrainingSet
 from viflap.analysis.fusion.models import LinearLogisticFusion
 from viflap.application.comparison import CompareIncidents, ComparisonRequest
-from viflap.application.ports import EvidenceBundle
-from viflap.domain.errors import ConfigurationError, ModelNotTrainedError
+from viflap.application.ports import EvidenceBundle, IncidentRecord
+from viflap.domain.errors import (
+    ConfigurationError,
+    IncidentOutsideCase,
+    ModelNotTrainedError,
+)
 from viflap.domain.evidence import (
     AbsenceReason,
     EvidenceStream,
@@ -24,12 +28,13 @@ from viflap.domain.evidence import (
     ValidityAssessment,
     ValidityVerdict,
 )
-from viflap.domain.governance import OutputLanguagePolicy
+from viflap.domain.governance import CaseReference, OutputLanguagePolicy
 from viflap.domain.hypotheses import PriorOdds
 from viflap.domain.linkage import IncidentId, IncidentPair
 from viflap.infrastructure.audit import FileAuditLog
 from viflap.infrastructure.comparators import CalibratedStreamComparator
 from viflap.infrastructure.fusion_provider import FittedFusionProvider
+from viflap.infrastructure.memory_repositories import InMemoryStore, InMemoryUnitOfWork
 from viflap.interfaces.bootstrap import build_container
 
 ACOUSTIC = EvidenceStream.ACOUSTIC
@@ -80,14 +85,24 @@ def _assessment(verdict: ValidityVerdict) -> ValidityAssessment:
 @pytest.fixture
 def compare(tmp_path, clock, investigator, case_reference):
     streams = [ACOUSTIC, DEVICE]
+    store = InMemoryStore()
+    for name in ("ZP-2025-00001", "ZP-2025-00002"):
+        store.incidents[name] = IncidentRecord(
+            IncidentId(name), case_reference, clock.now(), "enrol-1"
+        )
     use_case = CompareIncidents(
         [ScalarComparator(s, _calibrator(), f"scalar-{s.value}", 0.8) for s in streams],
         _provider(streams),
         FileAuditLog(tmp_path / "audit.jsonl"),
         clock,
+        InMemoryUnitOfWork(store).incidents,
     )
 
-    def run(first: ValidityVerdict | None, second: ValidityVerdict | None):
+    def run(
+        first: ValidityVerdict | None,
+        second: ValidityVerdict | None,
+        case: CaseReference = case_reference,
+    ):
         bundles = [
             EvidenceBundle(
                 IncidentId(name),
@@ -98,9 +113,7 @@ def compare(tmp_path, clock, investigator, case_reference):
         ]
         return use_case.execute(
             ComparisonRequest(
-                IncidentPair(
-                    bundles[0].incident_id, bundles[1].incident_id, case_reference
-                ),
+                IncidentPair(bundles[0].incident_id, bundles[1].incident_id, case),
                 PriorOdds.uniform_over_database(10),
                 investigator,
             ),
@@ -205,3 +218,13 @@ class TestADeploymentCannotEnrolUncheckedSpeech:
                 tmp_path / "audit.jsonl",
                 extractors={ACOUSTIC: lambda request: 0.0},
             )
+
+
+class TestTheCaseThatAuthorisesAComparison:
+    def test_a_direct_call_is_held_to_it_too(self, compare, tmp_path):
+        """The rule belongs to the comparison, not only to the service around it."""
+        passed = ValidityVerdict.ADMITTED
+        with pytest.raises(IncidentOutsideCase):
+            compare(passed, passed, case=CaseReference.parse("ZP-2025-09999"))
+        entry = (tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()[-1]
+        assert "refused: neither incident is of this case" in entry

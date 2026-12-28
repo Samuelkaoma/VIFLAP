@@ -33,7 +33,12 @@ databases follow the same shape ([Regulation (EU) 2024/982][prum]):
 That regulation covers DNA, fingerprints, faces, vehicles and police records. It does
 not cover voices, and it does not bind Zambia. It is a model, not an authority.
 
-**Still missing.** A second person does not have to review a result before it is used.
+**Still missing.** Nothing ties an investigator to a case. Someone refused under one
+case can try again under another they know of, and so also learn which case an incident
+is in. Every attempt is recorded. Preventing it needs a list of who works on which case,
+which belongs in the case register of section 4.
+
+A second person also does not have to review a result before it is used.
 Viflap shows incident numbers and no names, so the step belongs in the agency's
 procedure until the software supports it.
 

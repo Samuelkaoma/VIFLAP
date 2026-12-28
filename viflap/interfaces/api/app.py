@@ -514,6 +514,7 @@ def _install_routes(app: FastAPI) -> None:
         else:
             prior = PriorOdds.uniform_over_database(container.incidents.count())
 
+        # The use case checks this too. Here it comes before any evidence is read.
         require_start_within_case(container.incidents, case, pair.first, pair.second)
         first = container.evidence.load(pair.first)
         second = container.evidence.load(pair.second)

@@ -25,15 +25,18 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from viflap.application.case_binding import require_start_within_case
 from viflap.application.ports import (
     AuditRecord,
     AuditSink,
     Clock,
     EvidenceBundle,
     FusionProvider,
+    IncidentRepository,
     StreamComparator,
 )
 from viflap.domain.errors import (
+    IncidentOutsideCase,
     InsufficientDataError,
     ModelNotTrainedError,
     StreamUnavailableError,
@@ -100,6 +103,7 @@ class CompareIncidents:
         fusion: FusionProvider,
         audit: AuditSink,
         clock: Clock,
+        incidents: IncidentRepository,
     ) -> None:
         if not comparators:
             raise ValueError("at least one stream comparator is required")
@@ -117,6 +121,7 @@ class CompareIncidents:
         self._fusion = fusion
         self._audit = audit
         self._clock = clock
+        self._incidents = incidents
 
     @property
     def registered_streams(self) -> tuple[EvidenceStream, ...]:
@@ -135,6 +140,8 @@ class CompareIncidents:
         AuthorityViolation
             If the principal may not run queries. Raised before any evidence is
             read.
+        IncidentOutsideCase
+            If neither incident was filed under the case that authorises the pair.
         InsufficientDataError
             If no stream produced evidence. The system declines rather than
             returning a neutral result, because a neutral result is
@@ -142,6 +149,17 @@ class CompareIncidents:
             not that.
         """
         request.requested_by.require(Authority.QUERY)
+        pair = request.pair
+        try:
+            require_start_within_case(
+                self._incidents, pair.authorised_by, pair.first, pair.second
+            )
+        except IncidentOutsideCase as exc:
+            self._record(
+                request, outcome="refused: neither incident is of this case", extra={}
+            )
+            exc.audited = True
+            raise
 
         try:
             outcomes = self._collect_outcomes(first, second)

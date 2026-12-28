@@ -243,7 +243,9 @@ These are capabilities the software lacks, not rules it is expected to follow.
   register, "filed" means that an incident was enrolled under it. A search must start
   from an incident filed under the case it names, and a comparison must include one.
   The candidates can come from any case, because linking separate complaints is what a
-  search is for. [`docs/before-real-use.md`](docs/before-real-use.md) gives the reasons.
+  search is for. **Nothing ties an investigator to a case:** whoever may search can
+  name any case they know, and the trail records which.
+  [`docs/before-real-use.md`](docs/before-real-use.md) gives the reasons.
 - **Separation of duties.** Enrolment, query, export, audit and administration are
   distinct authorities; incompatible combinations cannot be assigned, because the
   `Principal` object refuses to exist. Each incompatible pair carries the specific
@@ -251,8 +253,8 @@ These are capabilities the software lacks, not rules it is expected to follow.
 - **Verified identity.** The service accepts only a signed token, and records a
   name it could not verify as a claim. It does not sign people in: a deployment has
   to supply the service that does (see
-  [`docs/before-real-use.md`](docs/before-real-use.md)). The demonstration lets anyone sign in as one of
-  two invented people, which protects nothing.
+  [`docs/before-real-use.md`](docs/before-real-use.md)). The demonstration lets anyone
+  sign in as one of two invented people, which protects nothing.
 - **Tamper-evident audit.** Hash-chained, append-only, fsync'd before
   acknowledgement, O(1) append. Refusals of every kind are recorded, and so is each
   reading of the trail. The prior is recorded with every query. The position of the
@@ -375,7 +377,8 @@ Then, in a browser:
 1. Open <http://127.0.0.1:3000> and sign in as the investigator.
 2. Choose **Fill in an example**, then **Search**. Five invented incidents are
    considered. None can be compared, and the page says why for each kind of
-   evidence.
+   evidence. Three of the six belong to a second complaint, `DEMO-2026-0002`: the
+   search reaches them, but cannot start from one under the first complaint.
 3. Sign out, sign in as the auditor, and find that search in the audit trail.
    **Check the trail** recomputes it from the first entry.
 

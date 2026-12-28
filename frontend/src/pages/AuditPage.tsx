@@ -7,9 +7,9 @@ import type { AuditEntry, AuditVerification } from '../api/types';
 import { Field } from '../components/fields';
 import { RefusalNotice, Waiting } from '../components/Notice';
 import { actionName, formatTime, plural, sentence } from '../domain';
+import { noOlderEntries, PAGE, withOlderPage } from '../trail';
+import type { TrailFilter } from '../trail';
 import { useRequest } from '../useRequest';
-
-const PAGE = 50;
 
 interface Loaded {
   entries: AuditEntry[];
@@ -96,21 +96,20 @@ export const AuditPage: React.FC<Props> = ({ token, onSignedOut }) => {
   const client = useMemo(() => new ServiceClient('', token), [token]);
   const [actorId, setActorId] = useState('');
   const [caseReference, setCaseReference] = useState('');
-  const [applied, setApplied] = useState({ actorId: '', caseReference: '' });
-  const [older, setOlder] = useState<Loaded>({ entries: [], more: true });
+  const [older, setOlder] = useState(() => noOlderEntries({ actorId: '', caseReference: '' }));
+  const applied = older.filter;
 
   const first = useRequest<Loaded>(onSignedOut);
-  const next = useRequest<Loaded>(onSignedOut);
+  const next = useRequest<AuditEntry[]>(onSignedOut);
   const check = useRequest<AuditVerification>(onSignedOut);
   const runFirst = first.run;
   const stopNext = next.stop;
 
   const load = useCallback(
-    (filter: { actorId: string; caseReference: string }) => {
-      // Older entries still on their way belong to the last filter.
+    (wanted: TrailFilter) => {
+      const filter = { ...wanted };
       stopNext();
-      setOlder({ entries: [], more: true });
-      setApplied(filter);
+      setOlder(noOlderEntries(filter));
       void runFirst(async () => {
         const entries = await client.audit({ ...filter, limit: PAGE });
         return { entries, more: entries.length === PAGE };
@@ -133,17 +132,14 @@ export const AuditPage: React.FC<Props> = ({ token, onSignedOut }) => {
     first.state.phase === 'done' ? [...first.state.value.entries, ...older.entries] : [];
   const more =
     first.state.phase === 'done' &&
-    (older.entries.length > 0 ? older.more : first.state.value.more);
+    (older.more ?? first.state.value.more);
 
   const loadOlder = (): void => {
     const last = shown[shown.length - 1];
     if (!last) return;
-    void next.run(async (signal) => {
-      const entries = await client.audit({ ...applied, before: last.sequence, limit: PAGE });
-      const page = { entries, more: entries.length === PAGE };
-      if (!signal.aborted) {
-        setOlder((held) => ({ entries: [...held.entries, ...entries], more: page.more }));
-      }
+    void next.run(async () => {
+      const page = await client.audit({ ...applied, before: last.sequence, limit: PAGE });
+      setOlder((held) => withOlderPage(held, applied, page));
       return page;
     });
   };
