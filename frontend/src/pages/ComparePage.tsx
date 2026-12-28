@@ -58,7 +58,7 @@ export const ComparePage: React.FC<QueryPageProps> = ({
           label="Case reference"
           value={caseReference}
           onChange={setCaseReference}
-          help="A filed complaint. Every comparison is recorded under one."
+          help="The complaint one of these incidents was filed under. The comparison is recorded under it."
         />
         <Field
           label="First incident"

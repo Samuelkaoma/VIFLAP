@@ -35,6 +35,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException
 
+from viflap.application.case_binding import require_start_within_case
 from viflap.application.comparison import ComparisonRequest, NoContributingStreamError
 from viflap.application.ports import AuditRecord, ChainVerification
 from viflap.application.search import SearchRequest
@@ -45,6 +46,7 @@ from viflap.domain.errors import (
     EntityNotFoundError,
     GovernanceViolation,
     IdentityNotVerified,
+    IncidentOutsideCase,
     InsufficientDataError,
     InvalidEvidenceError,
     OutputConstraintViolation,
@@ -346,6 +348,16 @@ def _install_error_handlers(app: FastAPI) -> None:
             "no unbound path.",
         )
 
+    @app.exception_handler(IncidentOutsideCase)
+    def _outside_case(request: Request, exc: IncidentOutsideCase) -> JSONResponse:
+        return respond(
+            request,
+            status.HTTP_403_FORBIDDEN,
+            exc,
+            "Start from an incident filed under the case you name. The results may "
+            "come from any case; the incident you start from may not.",
+        )
+
     @app.exception_handler(SeparationOfDutiesViolation)
     def _separation(request: Request, exc: SeparationOfDutiesViolation) -> JSONResponse:
         return respond(
@@ -502,6 +514,7 @@ def _install_routes(app: FastAPI) -> None:
         else:
             prior = PriorOdds.uniform_over_database(container.incidents.count())
 
+        require_start_within_case(container.incidents, case, pair.first, pair.second)
         first = container.evidence.load(pair.first)
         second = container.evidence.load(pair.second)
         result = container.compare.execute(

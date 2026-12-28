@@ -62,7 +62,7 @@ export const SearchPage: React.FC<QueryPageProps> = ({
           label="Case reference"
           value={caseReference}
           onChange={setCaseReference}
-          help="A filed complaint. Every search is recorded under one."
+          help="The complaint your incident was filed under. The search is recorded under it."
         />
         <Field
           label="Incident to search from"

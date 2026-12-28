@@ -25,6 +25,7 @@ __all__ = [
     "EntityNotFoundError",
     "GovernanceViolation",
     "IdentityNotVerified",
+    "IncidentOutsideCase",
     "InsufficientDataError",
     "InvalidEvidenceError",
     "MetricInvariantError",
@@ -119,6 +120,10 @@ class GovernanceViolation(ViflapError):
 
 class CaseBindingViolation(GovernanceViolation):
     """An operation was attempted without a valid, well-formed case reference."""
+
+
+class IncidentOutsideCase(CaseBindingViolation):
+    """An operation did not start from an incident filed under the case it names."""
 
 
 class IdentityNotVerified(GovernanceViolation):

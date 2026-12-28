@@ -160,9 +160,9 @@ class ApplicationContainer:
         Authority comes first, so that someone who may not search learns nothing
         about which complaints or incidents exist.
 
-        It checks that the complaint exists, and not that it has anything to do with
-        the incidents then asked for. Whoever may search can search every incident
-        under any filed complaint, and the trail shows which one they named.
+        It checks only that the complaint exists. That a request starts from one of
+        its incidents is checked where the incidents are known, by
+        :func:`viflap.application.case_binding.require_start_within_case`.
         """
         principal.require(Authority.QUERY)
         reference = CaseReference.parse(raw, self.case_format)

@@ -34,6 +34,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from viflap.application.case_binding import require_start_within_case
 from viflap.application.comparison import (
     CompareIncidents,
     ComparisonRequest,
@@ -48,6 +49,7 @@ from viflap.application.ports import (
 )
 from viflap.domain.errors import (
     EntityNotFoundError,
+    IncidentOutsideCase,
     InsufficientDataError,
     InvalidEvidenceError,
     ViflapError,
@@ -196,6 +198,9 @@ class SearchDatabase:
             Before any evidence is read.
         EntityNotFoundError
             If the probe is not enrolled.
+        IncidentOutsideCase
+            If the probe was not filed under the case the request names. The
+            candidates may belong to any case.
         InsufficientDataError
             If the enrolled population is too small for a search to mean
             anything.
@@ -210,6 +215,15 @@ class SearchDatabase:
                     "the probe incident is not enrolled", incident=request.probe.value
                 ),
             )
+
+        try:
+            require_start_within_case(
+                self._incidents, request.case_reference, request.probe
+            )
+        except IncidentOutsideCase as exc:
+            raise self._refused(
+                request, "refused: the probe was not filed under this case", exc
+            ) from exc
 
         population = self._incidents.count()
         if population < 2:

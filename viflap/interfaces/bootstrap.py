@@ -63,8 +63,10 @@ __all__ = [
     "build_demonstration_container",
 ]
 
-#: An invented complaint, and the only one the demonstration knows.
+#: Two invented complaints. The incidents are divided between them, so that a search
+#: from the first shows what searching is for: links between separate complaints.
 DEMONSTRATION_CASE = "DEMO-2026-0001"
+DEMONSTRATION_OTHER_CASE = "DEMO-2026-0002"
 
 DEMONSTRATION_NOTICE = (
     "Demonstration. The incidents are invented and no trained models are loaded, "
@@ -254,12 +256,15 @@ def _demonstration_store() -> InMemoryStore:
     """
     store = InMemoryStore()
     now = SystemClock().now()
+    half = len(DEMONSTRATION_INCIDENTS) // 2
     for index, description in enumerate(DEMONSTRATION_INCIDENTS):
         incident_id = IncidentId(_demonstration_id(index))
         metadata = {"demonstration": True, "description": description}
         store.incidents[incident_id.value] = IncidentRecord(
             incident_id=incident_id,
-            case_reference=CaseReference(DEMONSTRATION_CASE),
+            case_reference=CaseReference(
+                DEMONSTRATION_CASE if index < half else DEMONSTRATION_OTHER_CASE
+            ),
             enrolled_at=now,
             enrolled_by="demonstration",
             metadata=metadata,

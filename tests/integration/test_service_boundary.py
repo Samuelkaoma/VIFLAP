@@ -108,6 +108,96 @@ class TestADemonstrationSearchCompletes:
         assert response.status_code == 200
 
 
+class TestAnOperationStartsFromItsOwnCase:
+    """A complaint opens a search from its own incident, not from anyone else's."""
+
+    OTHER_CASE = "DEMO-2026-0002"
+    OTHERS_INCIDENT = "DEMO-2026-00005"
+
+    def test_a_search_cannot_start_from_another_case(self, client, investigator, auditor):
+        response = _search(client, investigator, probe=self.OTHERS_INCIDENT)
+        assert response.status_code == 403
+        body = response.json()
+        assert body["error_type"] == "IncidentOutsideCase"
+        assert self.OTHER_CASE not in response.text, "whose it is stays unsaid"
+        entry = _entries(client, auditor, case_reference=DEMONSTRATION_CASE)[0]
+        assert entry["action"] == "search_database"
+        assert entry["outcome"].startswith("refused")
+        assert entry["parameters"]["probe"] == self.OTHERS_INCIDENT
+
+    def test_but_it_reaches_the_incidents_of_every_case(self, client, investigator):
+        """Linking separate complaints is what a search is for."""
+        found = {c["incident_id"] for c in _search(client, investigator).json()["declined"]}
+        assert self.OTHERS_INCIDENT in found
+        assert len(found) == 5
+
+    def test_the_other_case_may_start_from_its_own(self, client, investigator):
+        response = _search(
+            client, investigator, probe=self.OTHERS_INCIDENT, case=self.OTHER_CASE
+        )
+        assert response.status_code == 200
+
+    def test_a_comparison_needs_one_incident_of_the_case(
+        self, client, investigator, auditor
+    ):
+        def compare(first, second):
+            return client.post(
+                "/api/v1/comparisons",
+                headers={**investigator, **CASE},
+                params={"incident_a": first, "incident_b": second},
+            )
+
+        assert compare("DEMO-2026-00001", self.OTHERS_INCIDENT).status_code == 422
+        assert compare(self.OTHERS_INCIDENT, "DEMO-2026-00001").status_code == 422
+        refused = compare("DEMO-2026-00004", self.OTHERS_INCIDENT)
+        assert refused.status_code == 403
+        assert refused.json()["error_type"] == "IncidentOutsideCase"
+        entry = _entries(client, auditor, case_reference=DEMONSTRATION_CASE)[0]
+        assert entry["action"] == "refused_request"
+        assert entry["case_reference"] == DEMONSTRATION_CASE
+
+    def test_an_unknown_incident_is_still_not_found(self, client, investigator):
+        assert _search(client, investigator, probe="DEMO-2026-99999").status_code == 404
+
+
+class TestAReasonIsCheckedBeforeTheWork:
+    REASON = "Number identified from cell-site records"
+
+    def test_a_search_says_which_word_and_does_nothing(self, client, investigator, auditor):
+        """It used to run, be recorded as done, and then not be shown."""
+        response = client.post(
+            "/api/v1/searches",
+            headers=investigator,
+            json={
+                "probe_incident_id": "DEMO-2026-00001",
+                "case_reference": DEMONSTRATION_CASE,
+                "restricted_population": 5,
+                "restriction_justification": self.REASON,
+            },
+        )
+        assert response.status_code == 400
+        assert "reason" in response.json()["message"]
+        assert response.json()["context"]["value"] == "identified"
+        done = [
+            entry
+            for entry in _entries(client, auditor, case_reference=DEMONSTRATION_CASE)
+            if entry["action"] == "search_database" and entry["outcome"] == "ok"
+        ]
+        assert done == []
+
+    def test_a_comparison_too(self, client, investigator):
+        response = client.post(
+            "/api/v1/comparisons",
+            headers={**investigator, **CASE},
+            params={
+                **COMPARE,
+                "restricted_population": 5,
+                "restriction_justification": self.REASON,
+            },
+        )
+        assert response.status_code == 400
+
+
 class TestIdentityIsVerified:
     def test_a_typed_role_opens_nothing(self, client):
         """The finding: anyone could send an auditor role and read the trail."""

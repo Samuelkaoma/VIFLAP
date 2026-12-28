@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from viflap.domain.errors import InvalidEvidenceError
+from viflap.domain.governance import OutputLanguagePolicy
 from viflap.domain.values import (
     LogLikelihoodRatio,
     LogOdds,
@@ -216,7 +217,19 @@ class PriorOdds:
         supplied_by: str,
         search_mode: SearchMode = SearchMode.DATABASE_SEARCH,
     ) -> PriorOdds:
-        """Prior over an investigator-narrowed population."""
+        """Prior over an investigator-narrowed population.
+
+        The justification is repeated with every result, so it is held to the same
+        wording as the rest of the output, and before any work is done. Found only
+        afterwards, it would withhold a search that is already on record.
+        """
+        refused = OutputLanguagePolicy.find_violations(justification)
+        if refused:
+            raise InvalidEvidenceError(
+                "the reason is shown with the results, which may not use the "
+                "vocabulary of identity; say it without this word",
+                value=refused[0],
+            )
         if population_size < 2:
             raise InvalidEvidenceError(
                 "a restricted population must contain at least two candidates",
