@@ -246,7 +246,7 @@ def estimate_antiformants(
     if np.count_nonzero(band) < 8:
         return None
 
-    floor = float(np.maximum(spectrum.max(), 1e-20)) * 1e-8
+    floor = float(np.maximum(np.max(spectrum), 1e-20)) * 1e-8
     reciprocal = 1.0 / np.maximum(spectrum, floor)
 
     # Autocorrelation of the reciprocal spectrum, obtained by inverse transform.

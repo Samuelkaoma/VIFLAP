@@ -397,7 +397,7 @@ def _bridge_short_gaps(mask: NDArray[np.bool_], max_gap: int) -> NDArray[np.bool
         return mask
     bridged = mask.copy()
     padded = np.concatenate([[True], mask, [True]])
-    changes = np.flatnonzero(padded[1:] != padded[:-1])
+    changes = np.flatnonzero(padded[1:] != padded[:-1]).tolist()
     # Pairs now delimit False runs, since the padding starts in the True state.
     for start, end in zip(changes[::2], changes[1::2], strict=False):
         if start == 0 or end >= mask.size:

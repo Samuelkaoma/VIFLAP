@@ -250,7 +250,7 @@ def _remove_short_regions(decision: NDArray[np.bool_], minimum: int) -> NDArray[
     cleaned = decision.copy()
     # Boundaries where the decision changes; run lengths follow from their gaps.
     padded = np.concatenate([[False], decision, [False]])
-    changes = np.flatnonzero(padded[1:] != padded[:-1])
+    changes = np.flatnonzero(padded[1:] != padded[:-1]).tolist()
     for start, end in zip(changes[::2], changes[1::2], strict=False):
         if end - start < minimum:
             cleaned[start:end] = False
