@@ -5,48 +5,54 @@ Handlers therefore construct nothing and reach for no globals, which is what
 makes them testable against an in-memory container without a database, a model
 file or a network.
 
-On authentication
------------------
-This module resolves a request to a :class:`~viflap.domain.governance.Principal`
-using headers. That is **not** authentication and it is labelled as such in the
-one place it could be mistaken for it: a deployment must place this service
-behind an authenticating proxy, or replace :class:`HeaderPrincipalResolver` with
-one that verifies a signed assertion.
+On identity
+-----------
+A :class:`PrincipalResolver` turns a request into a
+:class:`~viflap.domain.governance.Principal`. The one to use is
+:class:`~viflap.interfaces.api.identity.SignedIdentityResolver`, which accepts
+only a token signed by whoever holds the key.
 
-The distinction matters because the domain's separation-of-duties rules are
-enforced against whatever principal is resolved. Those rules are only as strong
-as the claim that the principal is who it says it is, and stating the boundary
-here is more useful than a header-based scheme that looks like security.
+:class:`HeaderPrincipalResolver` believes whatever the caller typed. It is never
+chosen by default: a deployment has to ask for it by name, and is only sound
+behind a proxy that sets the headers and strips any the client sent.
+
+The domain's separation of duties is enforced against whatever principal is
+resolved, so it is exactly as strong as this step.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Annotated, Protocol, cast
 
-from fastapi import Depends, Header, Request
+from fastapi import Depends, Request
 
 from viflap.application.comparison import CompareIncidents
 from viflap.application.ingestion import IngestIncident
 from viflap.application.ports import (
     AuditSink,
+    CaseRegister,
     Clock,
     EvidenceRepository,
     IncidentRepository,
 )
 from viflap.application.search import SearchDatabase
-from viflap.domain.errors import AuthorityViolation
+from viflap.domain.errors import AuthorityViolation, CaseBindingViolation
 from viflap.domain.governance import (
     DEFAULT_CASE_REFERENCE_FORMAT,
     AnalystRole,
+    Authority,
     CaseReference,
     CaseReferenceFormat,
     Principal,
 )
+from viflap.infrastructure.memory_repositories import EnrolledCaseRegister
+from viflap.interfaces.api.identity import DemonstrationIdentities
 
 __all__ = [
     "ApplicationContainer",
+    "Deployment",
     "HeaderPrincipalResolver",
     "PrincipalResolver",
     "get_container",
@@ -55,9 +61,9 @@ __all__ = [
 
 
 class PrincipalResolver(Protocol):
-    """Turns request headers into an authenticated principal."""
+    """Turns request headers into a principal, or refuses."""
 
-    def resolve(self, actor_id: str | None, roles: str | None) -> Principal: ...
+    def resolve(self, headers: Mapping[str, str]) -> Principal: ...
 
 
 class HeaderPrincipalResolver:
@@ -77,7 +83,9 @@ class HeaderPrincipalResolver:
     def __init__(self, allowed_roles: Sequence[AnalystRole] | None = None) -> None:
         self._allowed = frozenset(allowed_roles or list(AnalystRole))
 
-    def resolve(self, actor_id: str | None, roles: str | None) -> Principal:
+    def resolve(self, headers: Mapping[str, str]) -> Principal:
+        actor_id = headers.get("x-analyst-id")
+        roles = headers.get("x-analyst-roles")
         if not actor_id or not actor_id.strip():
             raise AuthorityViolation(
                 "no analyst identity was supplied; every operation on evidence "
@@ -113,6 +121,19 @@ class HeaderPrincipalResolver:
         return Principal(identifier=actor_id.strip(), roles=frozenset(parsed))
 
 
+@dataclass(frozen=True)
+class Deployment:
+    """What this running copy is, in words a user is shown on every screen."""
+
+    mode: str = "operational"
+    notice: str = ""
+    sign_in: DemonstrationIdentities | None = None
+    """Set only where anyone may sign in as an invented person."""
+
+    example_case_reference: str = ""
+    example_incidents: tuple[str, ...] = ()
+
+
 @dataclass
 class ApplicationContainer:
     """Everything the API needs, assembled once at startup."""
@@ -126,10 +147,31 @@ class ApplicationContainer:
     clock: Clock
     principals: PrincipalResolver
     case_format: CaseReferenceFormat = DEFAULT_CASE_REFERENCE_FORMAT
+    cases: CaseRegister | None = None
+    deployment: Deployment = field(default_factory=Deployment)
 
-    def parse_case_reference(self, raw: str | None) -> CaseReference:
-        """Parse a case reference under this deployment's format."""
-        return CaseReference.parse(raw, self.case_format)
+    def __post_init__(self) -> None:
+        if self.cases is None:
+            self.cases = EnrolledCaseRegister(self.incidents)
+
+    def bind_case(self, principal: Principal, raw: str | None) -> CaseReference:
+        """The filed complaint this caller is acting under, or a refusal.
+
+        Authority comes first, so that someone who may not search learns nothing
+        about which complaints or incidents exist.
+
+        It checks only that the complaint exists. That a request starts from one of
+        its incidents is checked where the incidents are known, by
+        :func:`viflap.application.case_binding.require_start_within_case`.
+        """
+        principal.require(Authority.QUERY)
+        reference = CaseReference.parse(raw, self.case_format)
+        if self.cases is None or not self.cases.contains(reference):
+            raise CaseBindingViolation(
+                "no filed complaint with this reference is known to this deployment",
+                value=reference.value,
+            )
+        return reference
 
 
 def get_container(request: Request) -> ApplicationContainer:
@@ -146,23 +188,44 @@ def get_container(request: Request) -> ApplicationContainer:
 
 
 def resolve_principal(
+    request: Request,
     container: Annotated[ApplicationContainer, Depends(get_container)],
-    x_analyst_id: Annotated[str | None, Header()] = None,
-    x_analyst_roles: Annotated[str | None, Header()] = None,
 ) -> Principal:
     """Resolve the calling principal, or refuse."""
-    return container.principals.resolve(x_analyst_id, x_analyst_roles)
+    principal = container.principals.resolve(request.headers)
+    # Kept for the refusal log, which must tell a verified name from a claimed one.
+    request.state.principal = principal
+    return principal
 
 
 def require_case_reference(
+    request: Request,
     container: Annotated[ApplicationContainer, Depends(get_container)],
-    x_case_reference: Annotated[str | None, Header()] = None,
+    principal: Annotated[Principal, Depends(resolve_principal)],
 ) -> CaseReference:
-    """Require a valid case reference on the request.
+    """Require a filed complaint's reference on the request.
 
     Applied as a dependency rather than checked inside handlers. A handler that
     forgot the check would still work; a handler missing this dependency does
     not receive the parameter it needs, so the omission is a failure at import
     rather than a governance gap discovered later.
     """
-    return container.parse_case_reference(x_case_reference)
+    return bind_requested_case(
+        request, container, principal, request.headers.get("x-case-reference")
+    )
+
+
+def bind_requested_case(
+    request: Request,
+    container: ApplicationContainer,
+    principal: Principal,
+    raw: str | None,
+) -> CaseReference:
+    """Bind the case, and keep it with the request for the refusal log.
+
+    Before it is bound it is only what the caller claims, and is kept as that.
+    """
+    request.state.claimed_case = raw or ""
+    reference = container.bind_case(principal, raw)
+    request.state.case_reference = reference.value
+    return reference

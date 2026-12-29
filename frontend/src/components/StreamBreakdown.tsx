@@ -1,103 +1,118 @@
 /**
- * Per-stream decomposition.
+ * What each kind of evidence said, or why it said nothing.
  *
- * Always rendered, never collapsed by default. The proposal requires per-stream
- * contribution to be visible on every result, and a disclosure control that
- * hides it satisfies the letter of that while defeating its purpose — nobody
- * expands a panel to check whether the answer they already read was sound.
+ * Always shown, never behind a control. Nobody opens a panel to check whether
+ * the answer they have already read was sound.
  *
- * Absent streams are listed with their reason rather than omitted. A stream that
- * silently disappears is indexed identically to one that was never attempted,
- * and the difference matters: "the recording was judged synthetic" is a finding,
- * "no transaction records exist" is a data-access problem.
+ * Bars grow from a centre line, because the sign matters as much as the size:
+ * evidence that two actors were involved must not look like weak evidence that
+ * one was. Missing streams are listed with their reason and get no bar, since a
+ * bar of no length would read as "measured, and neutral".
  */
 
 import React from 'react';
 
-import { assertPermitted } from '../safety/language';
 import type { StreamContribution } from '../api/types';
+import { absenceOf, formatShift, streamName } from '../domain';
+import { assertPermitted } from '../safety/language';
 
-const ABSENCE_LABELS: Record<string, string> = {
-  no_data: 'No data',
-  insufficient_data: 'Too little data',
-  excluded_by_validity_gate: 'Excluded — recording judged synthetic',
-  quality_below_threshold: 'Quality below threshold',
-  model_unavailable: 'No calibrated model deployed',
-  out_of_calibration_domain: 'Outside the calibrated domain',
-};
+/** Orders of magnitude at the edge of the drawing. Larger values are cut there. */
+const EDGE = 6;
 
-/** Bar width for a log10 LR, clamped so an extreme value cannot fill the row. */
-function barWidth(log10Lr: number): number {
-  return Math.min(Math.abs(log10Lr) / 6, 1) * 100;
+function percent(log10Lr: number): number {
+  return 50 + (Math.max(-EDGE, Math.min(EDGE, log10Lr)) / EDGE) * 50;
 }
 
-export const StreamBreakdown: React.FC<{ streams: StreamContribution[] }> = ({
-  streams,
-}) => {
-  const contributing = streams.filter((s) => s.status === 'evidence');
-  const absent = streams.filter((s) => s.status === 'absent');
-
+const Present: React.FC<{ stream: StreamContribution }> = ({ stream }) => {
+  const value = stream.log10_lr ?? 0;
+  const low = stream.interval_lower_log10 ?? value;
+  const high = stream.interval_upper_log10 ?? value;
+  const side = value >= 0 ? 'same' : 'different';
   return (
-    <section className="stream-breakdown" aria-label="Contribution by evidence stream">
-      <h4 className="stream-breakdown__title">
-        Contribution by stream
-        <span className="stream-breakdown__count">
-          {contributing.length} of {streams.length} contributing
+    <li className="stream">
+      <span className="stream__name">{streamName(stream.stream)}</span>
+      <span className="stream__plot" aria-hidden="true">
+        <span
+          className={`stream__bar stream__bar--${side}`}
+          style={{
+            left: `${Math.min(50, percent(value))}%`,
+            right: `${100 - Math.max(50, percent(value))}%`,
+          }}
+        />
+        <span
+          className="stream__whisker"
+          style={{ left: `${percent(low)}%`, right: `${100 - percent(high)}%` }}
+        />
+      </span>
+      <span className="stream__value">
+        <strong>{formatShift(value)}</strong>
+        <span className="stream__range">
+          {formatShift(low)} to {formatShift(high)}
         </span>
+        <span className="stream__says">
+          {low <= 0 && high >= 0
+            ? 'could point either way'
+            : value >= 0
+              ? 'towards one actor'
+              : 'towards different actors'}
+        </span>
+      </span>
+    </li>
+  );
+};
+
+const Absent: React.FC<{ stream: StreamContribution; detailed: boolean }> = ({
+  stream,
+  detailed,
+}) => {
+  const absence = absenceOf(stream.absence_reason);
+  // A missing model is the same fact for every pair, so the general words do.
+  const own = detailed && stream.absence_reason !== 'model_unavailable';
+  const detail = (own && stream.absence_detail) || absence.explanation;
+  return (
+    <li className="stream stream--absent">
+      <span className="stream__name">{streamName(stream.stream)}</span>
+      <span className="stream__why">
+        <strong>{absence.label}</strong>
+        <span>{assertPermitted(detail, 'StreamBreakdown.detail')}</span>
+      </span>
+    </li>
+  );
+};
+
+interface Props {
+  streams: StreamContribution[];
+  /** Show the service's own detail, which names incidents, not the general reason. */
+  detailed?: boolean;
+}
+
+export const StreamBreakdown: React.FC<Props> = ({ streams, detailed = true }) => {
+  const present = streams.filter((stream) => stream.status === 'evidence');
+  const absent = streams.filter((stream) => stream.status === 'absent');
+  return (
+    <section className="streams" aria-label="Evidence by kind">
+      <h4 className="streams__title">
+        {present.length > 0
+          ? `Evidence by kind: ${present.length} of ${streams.length} available`
+          : 'Why there is no result, by kind of evidence'}
       </h4>
-
-      <ul className="stream-breakdown__list">
-        {contributing.map((stream) => {
-          const value = stream.log10_lr ?? 0;
-          const spansNeutral =
-            (stream.interval_lower_log10 ?? 0) <= 0 &&
-            (stream.interval_upper_log10 ?? 0) >= 0;
-          return (
-            <li key={stream.stream} className="stream-row">
-              <span className="stream-row__name">{stream.stream}</span>
-              <span className="stream-row__bar-track">
-                <span
-                  className={`stream-row__bar stream-row__bar--${
-                    value >= 0 ? 'supports' : 'opposes'
-                  }`}
-                  style={{ width: `${barWidth(value)}%` }}
-                />
-              </span>
-              <span className="stream-row__value">
-                {value >= 0 ? '+' : ''}
-                {value.toFixed(2)}
-              </span>
-              {spansNeutral && (
-                <span
-                  className="stream-row__flag"
-                  title="This stream's interval spans the neutral point, so its direction of support is not reliably determined."
-                >
-                  indeterminate
-                </span>
-              )}
-            </li>
-          );
-        })}
-
+      {present.length > 0 && (
+        <p className="streams__legend" aria-hidden="true">
+          <span>different actors</span>
+          <span>one actor</span>
+        </p>
+      )}
+      <ul className="streams__list">
+        {present.map((stream) => (
+          <Present key={stream.stream} stream={stream} />
+        ))}
         {absent.map((stream) => (
-          <li key={stream.stream} className="stream-row stream-row--absent">
-            <span className="stream-row__name">{stream.stream}</span>
-            <span className="stream-row__absence">
-              {ABSENCE_LABELS[stream.absence_reason ?? ''] ?? 'Absent'}
-            </span>
-            {stream.absence_detail && (
-              <span className="stream-row__detail">
-                {assertPermitted(stream.absence_detail, 'StreamBreakdown.detail')}
-              </span>
-            )}
-          </li>
+          <Absent key={stream.stream} stream={stream} detailed={detailed} />
         ))}
       </ul>
-
       {absent.length > 0 && (
-        <p className="stream-breakdown__note">
-          Absent streams contributed nothing. They were not treated as evidence of
-          similarity or of difference.
+        <p className="streams__note">
+          Missing evidence counts neither for nor against one actor.
         </p>
       )}
     </section>

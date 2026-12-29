@@ -21,18 +21,32 @@ functions rather than as configuration an operator could change.
 
 from __future__ import annotations
 
+import threading
+import time
+from collections.abc import Mapping
+from contextlib import suppress
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Query, Request, status
-from fastapi.responses import JSONResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.exception_handlers import http_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
+from starlette.exceptions import HTTPException
 
-from viflap.application.comparison import ComparisonRequest
+from viflap.application.case_binding import require_start_within_case
+from viflap.application.comparison import ComparisonRequest, NoContributingStreamError
+from viflap.application.ports import AuditRecord, ChainVerification
 from viflap.application.search import SearchRequest
 from viflap.domain.errors import (
+    AuditIntegrityError,
     AuthorityViolation,
     CaseBindingViolation,
     EntityNotFoundError,
     GovernanceViolation,
+    IdentityNotVerified,
+    IncidentOutsideCase,
     InsufficientDataError,
     InvalidEvidenceError,
     OutputConstraintViolation,
@@ -42,20 +56,32 @@ from viflap.domain.errors import (
 from viflap.domain.governance import Authority, CaseReference, Principal
 from viflap.domain.hypotheses import PriorOdds
 from viflap.domain.linkage import IncidentId, IncidentPair
+from viflap.infrastructure.audit import UNREADABLE_ENTRY
 from viflap.interfaces.api.dependencies import (
     ApplicationContainer,
+    bind_requested_case,
     get_container,
     require_case_reference,
     resolve_principal,
 )
-from viflap.interfaces.api.presenters import present_comparison, present_search
+from viflap.interfaces.api.identity import DemonstrationIdentities
+from viflap.interfaces.api.presenters import (
+    present_comparison,
+    present_search,
+    present_streams,
+)
 from viflap.interfaces.api.schemas import (
     AuditEntryResponse,
     AuditVerificationResponse,
     ComparisonResponse,
+    DemonstrationIdentityResponse,
+    DemonstrationResponse,
     ErrorResponse,
+    HealthResponse,
     SearchRequestBody,
     SearchResponse,
+    SessionResponse,
+    SignInResponse,
 )
 
 __all__ = ["create_app"]
@@ -83,8 +109,9 @@ percent**. A ranking is a list of things to look at, not a list of answers.
 
 Authentication
 --------------
-This service performs none. Deploy it behind an authenticating proxy that sets
-the analyst headers and strips any supplied by the client.
+Send `Authorization: Bearer <token>`, where the token was signed for this
+service. Names and roles typed into any other header are ignored unless the
+deployment was built to trust a proxy that sets them.
 """
 
 
@@ -103,6 +130,115 @@ def create_app(container: ApplicationContainer, *, debug: bool = False) -> FastA
     return app
 
 
+#: Written out because the framework has renamed its constant for this status.
+_UNPROCESSABLE = 422
+
+#: Longest piece of a caller's text kept in the audit trail. A refusal is easy to
+#: cause, so what it writes is kept small.
+_LONGEST_RECORDED = 200
+
+
+async def remember_search(request: Request) -> None:
+    """Keep what a search asked for, in case it is refused before it starts.
+
+    Runs before identity and the fields are checked, so nothing here is verified.
+    It is used only in the entry for a refusal, as a claim. ``async`` because the
+    body is read that way, and the framework has already read it by now.
+    """
+    try:
+        body = await request.json()
+    except (ValueError, RecursionError):
+        return
+    if not isinstance(body, dict):
+        return
+    probe, case = body.get("probe_incident_id"), body.get("case_reference")
+    if isinstance(probe, str):
+        request.state.requested = {"probe": probe}
+    if isinstance(case, str) and case:
+        request.state.claimed_case = case
+
+
+def record_refusal(
+    request: Request,
+    error_type: str,
+    message: str,
+    context: Mapping[str, Any],
+    verified_actor: str = "",
+) -> None:
+    """Record a request that was refused before any use case could record it.
+
+    A name that was never verified is kept as a claim. Writing it as the actor
+    would let anyone put another person's name in the trail. A case that was never
+    bound is kept as a claim for the same reason. So is what a search asked for,
+    where the body could be read at all.
+    """
+    container = get_container(request)
+    principal: Principal | None = getattr(request.state, "principal", None)
+    actor = principal.identifier if principal else verified_actor
+    case_reference: str = getattr(request.state, "case_reference", "")
+    claimed_case: str = getattr(
+        request.state, "claimed_case", request.headers.get("x-case-reference", "")
+    )
+    requested: dict[str, str] = getattr(request.state, "requested", {})
+    parameters = {
+        "method": request.method,
+        "path": request.url.path,
+        "message": message,
+        "claimed_id": "" if actor else request.headers.get("x-analyst-id", ""),
+        "claimed_case": "" if case_reference else claimed_case,
+        **{
+            name: request.query_params.get(name, "")
+            for name in ("incident_a", "incident_b")
+        },
+        **requested,
+        **{f"detail.{key}": value for key, value in list(context.items())[:10]},
+    }
+    _record_unless_damaged(
+        container,
+        AuditRecord(
+            timestamp=container.clock.now(),
+            actor_id=actor[:_LONGEST_RECORDED] or "unverified",
+            actor_roles=(
+                tuple(sorted(role.value for role in principal.roles)) if principal else ()
+            ),
+            action="refused_request",
+            case_reference=case_reference,
+            parameters={
+                key[:_LONGEST_RECORDED]: str(value)[:_LONGEST_RECORDED]
+                for key, value in parameters.items()
+                if value != ""
+            },
+            outcome=f"refused: {error_type}",
+        ),
+    )
+
+
+class _RememberedVerification:
+    """The last check of the audit chain, repeated at most once a minute.
+
+    Checking means reading the whole log. Doing that on every health request made
+    the check slower as the log grew, and let anyone slow the service by asking.
+    """
+
+    _LIFETIME_SECONDS = 60.0
+
+    def __init__(self, container: ApplicationContainer) -> None:
+        self._container = container
+        self._lock = threading.Lock()
+        self._latest: tuple[float, datetime, ChainVerification] | None = None
+
+    def get(self) -> tuple[datetime, ChainVerification]:
+        with self._lock:
+            now = time.monotonic()
+            if self._latest is None or now - self._latest[0] > self._LIFETIME_SECONDS:
+                self._latest = (
+                    now,
+                    self._container.clock.now(),
+                    self._container.audit.verify(),
+                )
+            return self._latest[1], self._latest[2]
+
+
 def _install_error_handlers(app: FastAPI) -> None:
     """Map domain errors to status codes, preserving their structure.
 
@@ -113,7 +249,22 @@ def _install_error_handlers(app: FastAPI) -> None:
     is not the caller's error and must not be presented as one.
     """
 
-    def respond(status_code: int, exc: ViflapError, remedy: str = "") -> JSONResponse:
+    def respond(
+        request: Request, status_code: int, exc: ViflapError, remedy: str = ""
+    ) -> JSONResponse:
+        if not exc.audited:
+            record_refusal(
+                request,
+                type(exc).__name__,
+                exc.message,
+                exc.context,
+                verified_actor=exc.verified_actor,
+            )
+        streams = (
+            present_streams(exc.outcomes)
+            if isinstance(exc, NoContributingStreamError)
+            else []
+        )
         return JSONResponse(
             status_code=status_code,
             content=ErrorResponse(
@@ -121,24 +272,96 @@ def _install_error_handlers(app: FastAPI) -> None:
                 message=exc.message,
                 context={key: str(value) for key, value in exc.context.items()},
                 remedy=remedy,
+                streams=streams,
             ).model_dump(),
         )
 
-    @app.exception_handler(CaseBindingViolation)
-    async def _case_binding(request: Request, exc: CaseBindingViolation) -> JSONResponse:
+    @app.exception_handler(ViflapError)
+    def _unexpected(request: Request, exc: ViflapError) -> JSONResponse:
+        return respond(request, status.HTTP_500_INTERNAL_SERVER_ERROR, exc)
+
+    @app.exception_handler(AuditIntegrityError)
+    def _audit_broken(request: Request, exc: AuditIntegrityError) -> JSONResponse:
+        # Not recorded: the log is what failed. The service stops doing work it
+        # cannot account for.
+        exc.audited = True
         return respond(
+            request,
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            exc,
+            "The audit trail failed its check, so no work can be recorded and none "
+            "is done. An auditor can still read and check the trail. Someone must "
+            "investigate before the service is used again.",
+        )
+
+    @app.exception_handler(RequestValidationError)
+    def _malformed(request: Request, exc: RequestValidationError) -> JSONResponse:
+        problems = {
+            ".".join(str(part) for part in error["loc"]): str(error["msg"])
+            for error in exc.errors()
+        }
+        message = "the request is incomplete or malformed"
+        record_refusal(request, "InvalidRequest", message, problems)
+        return JSONResponse(
+            status_code=_UNPROCESSABLE,
+            content=ErrorResponse(
+                error_type="InvalidRequest", message=message, context=problems
+            ).model_dump(),
+        )
+
+    @app.exception_handler(HTTPException)
+    async def _unparsable(request: Request, exc: HTTPException) -> Response:
+        # What the framework raises for a body that is not UTF-8 or is nested too
+        # deeply. Nothing in this service raises it.
+        if exc.status_code != status.HTTP_400_BAD_REQUEST:
+            return await http_exception_handler(request, exc)
+        message = "the request body could not be read"
+        await run_in_threadpool(record_refusal, request, "InvalidRequest", message, {})
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=ErrorResponse(
+                error_type="InvalidRequest", message=message, context={}
+            ).model_dump(),
+        )
+
+    @app.exception_handler(IdentityNotVerified)
+    def _identity(request: Request, exc: IdentityNotVerified) -> JSONResponse:
+        response = respond(
+            request,
+            status.HTTP_401_UNAUTHORIZED,
+            exc,
+            "Sign in again. Every operation is attributed to a person whose "
+            "identity has been verified; there is no anonymous path.",
+        )
+        response.headers["WWW-Authenticate"] = "Bearer"
+        return response
+
+    @app.exception_handler(CaseBindingViolation)
+    def _case_binding(request: Request, exc: CaseBindingViolation) -> JSONResponse:
+        return respond(
+            request,
             status.HTTP_403_FORBIDDEN,
             exc,
-            "Supply a valid complaint reference in the X-Case-Reference header. "
+            "Supply the reference of a filed complaint, in the X-Case-Reference "
+            "header or in the body of a search. "
             "Every operation on evidence is bound to a filed complaint; there is "
             "no unbound path.",
         )
 
-    @app.exception_handler(SeparationOfDutiesViolation)
-    async def _separation(
-        request: Request, exc: SeparationOfDutiesViolation
-    ) -> JSONResponse:
+    @app.exception_handler(IncidentOutsideCase)
+    def _outside_case(request: Request, exc: IncidentOutsideCase) -> JSONResponse:
         return respond(
+            request,
+            status.HTTP_403_FORBIDDEN,
+            exc,
+            "Start from an incident filed under the case you name. The results may "
+            "come from any case; the incident you start from may not.",
+        )
+
+    @app.exception_handler(SeparationOfDutiesViolation)
+    def _separation(request: Request, exc: SeparationOfDutiesViolation) -> JSONResponse:
+        return respond(
+            request,
             status.HTTP_403_FORBIDDEN,
             exc,
             "This combination of roles concentrates incompatible authority. "
@@ -146,25 +369,27 @@ def _install_error_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(AuthorityViolation)
-    async def _authority(request: Request, exc: AuthorityViolation) -> JSONResponse:
+    def _authority(request: Request, exc: AuthorityViolation) -> JSONResponse:
         return respond(
+            request,
             status.HTTP_403_FORBIDDEN,
             exc,
             "Use a principal holding the authority this operation requires.",
         )
 
     @app.exception_handler(GovernanceViolation)
-    async def _governance(request: Request, exc: GovernanceViolation) -> JSONResponse:
-        return respond(status.HTTP_403_FORBIDDEN, exc)
+    def _governance(request: Request, exc: GovernanceViolation) -> JSONResponse:
+        return respond(request, status.HTTP_403_FORBIDDEN, exc)
 
     @app.exception_handler(EntityNotFoundError)
-    async def _not_found(request: Request, exc: EntityNotFoundError) -> JSONResponse:
-        return respond(status.HTTP_404_NOT_FOUND, exc)
+    def _not_found(request: Request, exc: EntityNotFoundError) -> JSONResponse:
+        return respond(request, status.HTTP_404_NOT_FOUND, exc)
 
     @app.exception_handler(InsufficientDataError)
-    async def _insufficient(request: Request, exc: InsufficientDataError) -> JSONResponse:
+    def _insufficient(request: Request, exc: InsufficientDataError) -> JSONResponse:
         return respond(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            request,
+            _UNPROCESSABLE,
             exc,
             "The system declines to report a value it cannot support. This is "
             "not a failure: a result produced from insufficient data would be "
@@ -172,15 +397,16 @@ def _install_error_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(InvalidEvidenceError)
-    async def _invalid(request: Request, exc: InvalidEvidenceError) -> JSONResponse:
-        return respond(status.HTTP_400_BAD_REQUEST, exc)
+    def _invalid(request: Request, exc: InvalidEvidenceError) -> JSONResponse:
+        return respond(request, status.HTTP_400_BAD_REQUEST, exc)
 
     @app.exception_handler(OutputConstraintViolation)
-    async def _output(request: Request, exc: OutputConstraintViolation) -> JSONResponse:
+    def _output(request: Request, exc: OutputConstraintViolation) -> JSONResponse:
         # Deliberately a server error. Text asserting identity means a defect
         # upstream formed a conclusion it had no basis to form, and returning a
         # 4xx would attribute that to the caller.
         return respond(
+            request,
             status.HTTP_500_INTERNAL_SERVER_ERROR,
             exc,
             "This is a defect in VIFLAP, not in the request. The system "
@@ -203,17 +429,49 @@ Case = Annotated[CaseReference, Depends(require_case_reference)]
 
 
 def _install_routes(app: FastAPI) -> None:
-    @app.get("/health", tags=["operations"])
-    async def health(container: Container) -> dict[str, Any]:
-        """Liveness and the facts an operator needs to trust the deployment."""
-        verification = container.audit.verify()
-        return {
-            "status": "ok",
-            "enrolled_incidents": container.incidents.count(),
-            "audit_chain_intact": verification.is_intact,
-            "audit_entries": verification.n_entries,
-            "case_reference_format": container.case_format.description,
-        }
+    remembered = _RememberedVerification(app.state.container)
+
+    # The one ``async`` handler. It runs on the event loop itself, so it answers
+    # while every worker thread is busy with a search. All the others are plain
+    # functions, which the framework runs on worker threads: as ``async`` they
+    # held the loop, and one search stopped the service for everybody.
+    @app.get("/ping", tags=["operations"])
+    async def ping() -> dict[str, str]:
+        """Whether the process is answering. Nothing more."""
+        return {"status": "ok"}
+
+    @app.get("/health", response_model=HealthResponse, tags=["operations"])
+    def health(request: Request, container: Container) -> HealthResponse:
+        """The facts an operator needs to trust the deployment.
+
+        Open to anyone, because the sign-in page needs the notice. How much is held
+        here is told only to someone whose identity was verified.
+        """
+        checked_at, verification = remembered.get()
+        try:
+            container.principals.resolve(request.headers)
+            known = True
+        except ViflapError:
+            known = False
+        return HealthResponse(
+            status="ok",
+            mode=container.deployment.mode,
+            notice=container.deployment.notice,
+            enrolled_incidents=container.incidents.count() if known else None,
+            audit_chain_intact=verification.is_intact,
+            audit_entries=verification.n_entries if known else None,
+            audit_checked_at=checked_at.isoformat(),
+            case_reference_format=container.case_format.description,
+        )
+
+    @app.get("/api/v1/session", response_model=SessionResponse, tags=["identity"])
+    def session(caller: Caller) -> SessionResponse:
+        """Who the service believes is calling, and what they may do."""
+        return SessionResponse(
+            actor_id=caller.identifier,
+            roles=sorted(role.value for role in caller.roles),
+            authorities=sorted(item.value for item in caller.authorities),
+        )
 
     @app.post(
         "/api/v1/comparisons",
@@ -221,7 +479,7 @@ def _install_routes(app: FastAPI) -> None:
         tags=["comparison"],
         summary="Compare two incidents",
     )
-    async def compare(
+    def compare(
         container: Container,
         caller: Caller,
         case: Case,
@@ -256,6 +514,8 @@ def _install_routes(app: FastAPI) -> None:
         else:
             prior = PriorOdds.uniform_over_database(container.incidents.count())
 
+        # The use case checks this too. Here it comes before any evidence is read.
+        require_start_within_case(container.incidents, case, pair.first, pair.second)
         first = container.evidence.load(pair.first)
         second = container.evidence.load(pair.second)
         result = container.compare.execute(
@@ -270,8 +530,10 @@ def _install_routes(app: FastAPI) -> None:
         response_model=SearchResponse,
         tags=["comparison"],
         summary="Search the enrolled population",
+        dependencies=[Depends(remember_search)],
     )
-    async def search(
+    def search(
+        request: Request,
         container: Container,
         caller: Caller,
         body: SearchRequestBody,
@@ -282,7 +544,7 @@ def _install_routes(app: FastAPI) -> None:
         prior. Presenting the ranking without it invites the reader to treat the
         top entry as an answer, which for a large search it is usually not.
         """
-        case = container.parse_case_reference(body.case_reference)
+        case = bind_requested_case(request, container, caller, body.case_reference)
         results = container.search.execute(
             SearchRequest(
                 probe=IncidentId(body.probe_incident_id),
@@ -301,26 +563,58 @@ def _install_routes(app: FastAPI) -> None:
         tags=["oversight"],
         summary="Read the audit trail",
     )
-    async def read_audit(
+    def read_audit(
         container: Container,
         caller: Caller,
         case_reference: Annotated[str | None, Query()] = None,
         actor_id: Annotated[str | None, Query()] = None,
+        since: Annotated[datetime | None, Query()] = None,
+        until: Annotated[datetime | None, Query()] = None,
+        before: Annotated[int | None, Query(ge=1)] = None,
         limit: Annotated[int, Query(ge=1, le=1000)] = 100,
     ) -> list[AuditEntryResponse]:
-        """Read audit entries.
+        """Read audit entries, newest first.
+
+        For the page that follows, pass the last entry's ``sequence`` as
+        ``before``. A date without a time zone is read as UTC. Reading the trail
+        is itself recorded, and that entry is written first. The exception is a
+        damaged trail, which takes no entries but can still be read.
 
         Requires the audit authority, which the domain forbids combining with
         any operational role. An auditor cannot enrol, query or export, and no
         operational principal can read this.
         """
         caller.require(Authority.AUDIT)
+        filters = {
+            "case_reference": case_reference,
+            "actor_id": actor_id,
+            "since": _as_utc(since),
+            "until": _as_utc(until),
+        }
+        _record_oversight(
+            container,
+            caller,
+            "read_audit",
+            {
+                key: str(value)[:_LONGEST_RECORDED]
+                for key, value in {**filters, "before": before, "limit": limit}.items()
+                if value is not None
+            },
+        )
         entries = container.audit.query(
-            case_reference=case_reference, actor_id=actor_id, limit=limit
+            case_reference=case_reference,
+            actor_id=actor_id,
+            since=_as_utc(since),
+            until=_as_utc(until),
+            limit=limit,
+            before_sequence=before,
         )
         return [
             AuditEntryResponse(
-                timestamp=entry.timestamp.isoformat(),
+                sequence=entry.sequence,
+                timestamp=(
+                    "" if entry.action == UNREADABLE_ENTRY else entry.timestamp.isoformat()
+                ),
                 actor_id=entry.actor_id,
                 actor_roles=list(entry.actor_roles),
                 action=entry.action,
@@ -337,15 +631,108 @@ def _install_routes(app: FastAPI) -> None:
         tags=["oversight"],
         summary="Verify the audit chain",
     )
-    async def verify_audit(
-        container: Container, caller: Caller
-    ) -> AuditVerificationResponse:
+    def verify_audit(container: Container, caller: Caller) -> AuditVerificationResponse:
         """Recompute the audit chain from its published genesis value."""
         caller.require(Authority.AUDIT)
+        _record_oversight(container, caller, "verify_audit", {})
         verification = container.audit.verify()
         return AuditVerificationResponse(
             is_intact=verification.is_intact,
             n_entries=verification.n_entries,
             first_broken_index=verification.first_broken_index,
             detail=verification.detail,
+            end_checked=verification.end_checked,
+        )
+
+    sign_in = app.state.container.deployment.sign_in
+    if sign_in is not None:
+        _install_demonstration_routes(app, sign_in)
+
+
+def _as_utc(moment: datetime | None) -> datetime | None:
+    if moment is None or moment.tzinfo is not None:
+        return moment
+    return moment.replace(tzinfo=UTC)
+
+
+def _record_oversight(
+    container: ApplicationContainer,
+    caller: Principal,
+    action: str,
+    parameters: Mapping[str, Any],
+) -> None:
+    """Record that the trail was read. Whoever watches is watched too."""
+    _record_unless_damaged(
+        container,
+        AuditRecord(
+            timestamp=container.clock.now(),
+            actor_id=caller.identifier,
+            actor_roles=tuple(sorted(role.value for role in caller.roles)),
+            action=action,
+            case_reference="",
+            parameters=parameters,
+        ),
+    )
+
+
+def _record_unless_damaged(container: ApplicationContainer, entry: AuditRecord) -> None:
+    """Record, but carry on if the trail is damaged and takes no more entries.
+
+    Only for what an investigation of the damage needs, and for refusals: signing
+    in, reading the trail and checking it. Work on evidence uses the log directly
+    and stops.
+    """
+    with suppress(AuditIntegrityError):
+        container.audit.record(entry)
+
+
+def _install_demonstration_routes(app: FastAPI, sign_in: DemonstrationIdentities) -> None:
+    """Sign-in for invented people. Absent from any other deployment."""
+
+    @app.get(
+        "/api/v1/demonstration",
+        response_model=DemonstrationResponse,
+        tags=["demonstration"],
+    )
+    def describe(container: Container) -> DemonstrationResponse:
+        """Who can sign in, and what to search for."""
+        return DemonstrationResponse(
+            notice=container.deployment.notice,
+            identities=[
+                DemonstrationIdentityResponse(
+                    identifier=item.identifier,
+                    role=item.role.value,
+                    description=item.description,
+                )
+                for item in sign_in.IDENTITIES
+            ],
+            example_case_reference=container.deployment.example_case_reference,
+            example_incidents=list(container.deployment.example_incidents),
+        )
+
+    @app.post(
+        "/api/v1/demonstration/sign-in",
+        response_model=SignInResponse,
+        tags=["demonstration"],
+    )
+    def sign_in_as(
+        container: Container, identity: Annotated[str, Query(min_length=1)]
+    ) -> SignInResponse:
+        """Sign in as an invented person. No password, and no protection."""
+        issued = sign_in.issue(identity)
+        _record_unless_damaged(
+            container,
+            AuditRecord(
+                timestamp=container.clock.now(),
+                actor_id=issued.identity.identifier,
+                actor_roles=(issued.identity.role.value,),
+                action="demonstration_sign_in",
+                case_reference="",
+            ),
+        )
+        return SignInResponse(
+            token=issued.token,
+            actor_id=issued.identity.identifier,
+            role=issued.identity.role.value,
+            expires_at=datetime.fromtimestamp(issued.expires_at, UTC).isoformat(),
         )

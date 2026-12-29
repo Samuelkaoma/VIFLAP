@@ -166,6 +166,15 @@ class AbsenceReason(Enum):
     EXCLUDED_BY_VALIDITY_GATE = "excluded_by_validity_gate"
     """Acoustic evidence voided: the recording was judged synthetic."""
 
+    VALIDITY_UNDETERMINED = "validity_undetermined"
+    """The synthetic-speech check ran and could not decide. Withheld, but this
+    says nothing about the recording. Reporting it as a judgement of synthesis
+    would accuse a genuine recording of being fabricated."""
+
+    VALIDITY_NOT_ASSESSED = "validity_not_assessed"
+    """No synthetic-speech check was ever run on at least one recording. Nothing
+    is known about whether it is genuine, so it is not compared."""
+
     QUALITY_BELOW_THRESHOLD = "quality_below_threshold"
     """Data exists but its quality places it outside the calibrated domain."""
 

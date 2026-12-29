@@ -93,8 +93,9 @@ class IncidentPair:
                 incident=self.first.value,
             )
         if self.second < self.first:
-            object.__setattr__(self, "first", self.second)
-            object.__setattr__(self, "second", self.first)
+            lower, higher = self.second, self.first
+            object.__setattr__(self, "first", lower)
+            object.__setattr__(self, "second", higher)
 
     @property
     def key(self) -> str:
@@ -270,6 +271,33 @@ class ComparisonResult:
             and outcome.reason is AbsenceReason.EXCLUDED_BY_VALIDITY_GATE
         )
 
+    def _validity_caveat(self) -> str | None:
+        """Why the synthetic-speech check kept acoustic evidence out, if it did.
+
+        Three different facts, so three different sentences. Only the first is a
+        judgement about the recording.
+        """
+        outcome = self.outcomes.get(EvidenceStream.ACOUSTIC)
+        if not isinstance(outcome, StreamAbsent):
+            return None
+        return {
+            AbsenceReason.EXCLUDED_BY_VALIDITY_GATE: (
+                "Acoustic evidence was excluded because the detector judged a "
+                "recording synthetic. The detector can be wrong. The evidence was "
+                "removed from fusion rather than down-weighted."
+            ),
+            AbsenceReason.VALIDITY_UNDETERMINED: (
+                "Acoustic evidence was withheld because the synthetic-speech check "
+                "could not decide about a recording. This is not a finding that "
+                "the recording is synthetic."
+            ),
+            AbsenceReason.VALIDITY_NOT_ASSESSED: (
+                "Acoustic evidence was withheld because a recording was never "
+                "checked for synthetic speech. This is not a finding that the "
+                "recording is synthetic."
+            ),
+        }.get(outcome.reason)
+
     def dominant_stream(self) -> EvidenceStream | None:
         """The stream contributing the largest magnitude, if any contributed."""
         contributing = self.contributing
@@ -362,12 +390,9 @@ class ComparisonResult:
                 f"same-source proposition remains less probable than not: "
                 f"posterior probability {self.posterior.probability}."
             )
-        if self.acoustic_was_excluded:
-            caveats.append(
-                "Acoustic evidence was excluded because the recording was judged "
-                "synthetic. It carries no information about a human speaker and "
-                "was removed from fusion rather than down-weighted."
-            )
+        validity_caveat = self._validity_caveat()
+        if validity_caveat is not None:
+            caveats.append(validity_caveat)
         if self.overstatement is not None and self.overstatement.is_material:
             caveats.append(
                 f"Assuming the streams independent would have placed this result "

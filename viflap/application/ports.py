@@ -30,6 +30,7 @@ from viflap.domain.linkage import ComparisonResult, IncidentId
 __all__ = [
     "AuditRecord",
     "AuditSink",
+    "CaseRegister",
     "ChainVerification",
     "Clock",
     "ComparisonResultRepository",
@@ -149,7 +150,17 @@ class FusionProvider(Protocol):
     @property
     def model_id(self) -> str: ...
 
-    def fuse(self, log_lrs: Mapping[EvidenceStream, float]) -> float: ...
+    def fuse(self, log_lrs: Mapping[EvidenceStream, float]) -> float:
+        """The fused log-LR, held to what the validation data support."""
+        ...
+
+    def fuse_unbounded(self, log_lrs: Mapping[EvidenceStream, float]) -> float:
+        """The model's raw output. For measuring dependence, never for reporting."""
+        ...
+
+    def notes_for(self, log_lrs: Mapping[EvidenceStream, float]) -> tuple[str, ...]:
+        """What a reader must know about how this fused value was produced."""
+        ...
 
     def fuse_naive(self, log_lrs: Mapping[EvidenceStream, float]) -> float:
         """Naive summation, for measuring what independence would have added."""
@@ -178,6 +189,17 @@ class IncidentRecord:
     enrolled_at: datetime
     enrolled_by: str
     metadata: Mapping[str, Any] = field(default_factory=dict)
+
+
+@runtime_checkable
+class CaseRegister(Protocol):
+    """Knows which complaints have actually been filed.
+
+    A well-formed reference shows only that the caller knows the format. This is
+    what separates a filed complaint from a string shaped like one.
+    """
+
+    def contains(self, case_reference: CaseReference) -> bool: ...
 
 
 @runtime_checkable
@@ -273,6 +295,8 @@ class AuditRecord:
     case_reference: str
     parameters: Mapping[str, Any] = field(default_factory=dict)
     outcome: str = "ok"
+    sequence: int | None = None
+    """Position in the log. Set by the log when an entry is read back."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -280,9 +304,20 @@ class ChainVerification:
     """Result of verifying the audit chain's integrity."""
 
     is_intact: bool
+    """Whether the entries are consistent with each other, and with the recorded head
+    where there is one. **Not** whether they are original: whoever can write the
+    files can rebuild both, and the result passes."""
+
     n_entries: int
     first_broken_index: int | None = None
     detail: str = ""
+    end_checked: bool = False
+    """Whether the end of the log was compared with a separately kept record of
+    where it should be. Without that, entries cut from the end go unnoticed, and so
+    does a log rebuilt from the start: either is a chain that verifies perfectly.
+    Also false if the log goes on past that record, or once did: ``detail`` then
+    says which entries nothing vouches for.
+    With it, both go unnoticed only if the same person could write both files."""
 
 
 @runtime_checkable
@@ -302,4 +337,12 @@ class AuditSink(Protocol):
         since: datetime | None = None,
         until: datetime | None = None,
         limit: int | None = None,
-    ) -> Sequence[AuditRecord]: ...
+        before_sequence: int | None = None,
+    ) -> Sequence[AuditRecord]:
+        """Entries matching the filters, newest first.
+
+        Pass the last entry's ``sequence`` as ``before_sequence`` for the next
+        page. A position is used rather than an offset because the log grows
+        while it is being read, and an offset would then repeat entries.
+        """
+        ...

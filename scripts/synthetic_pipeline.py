@@ -449,6 +449,9 @@ class FittedBackEnd:
     calibrators: Mapping[EvidenceStream, Calibrator]
     spreads: Mapping[EvidenceStream, float]
     fusion: GaussianLatentFusion
+    fusion_training: FusionTrainingSet
+    """Kept so the fused value's empirical bounds come from the same comparisons."""
+
     n_development_pairs: int
     n_same_operator_pairs: int
 
@@ -513,11 +516,13 @@ def fit_back_end(raw: RawComparators, development: Sequence[Incident]) -> Fitted
                 FusionObservation(calibrated, is_same_source=same, group_id=owner)
             )
 
-    fusion = GaussianLatentFusion().fit(FusionTrainingSet(observations))
+    fusion_training = FusionTrainingSet(observations)
+    fusion = GaussianLatentFusion().fit(fusion_training)
     return FittedBackEnd(
         calibrators=calibrators,
         spreads=spreads,
         fusion=fusion,
+        fusion_training=fusion_training,
         n_development_pairs=len(raw_by_pair),
         n_same_operator_pairs=n_same,
     )
@@ -585,9 +590,14 @@ def assemble(incidents: Sequence[Incident], audit_path: Path) -> AssembledSystem
 
     compare = CompareIncidents(
         comparators,
-        FittedFusionProvider(back_end.fusion, stream_spreads=dict(back_end.spreads)),
+        FittedFusionProvider.from_training(
+            back_end.fusion,
+            back_end.fusion_training,
+            stream_spreads=dict(back_end.spreads),
+        ),
         audit,
         clock,
+        unit_of_work.incidents,
     )
     return AssembledSystem(
         ingest=IngestIncident(
@@ -801,7 +811,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         median = f"{float(np.median(values)):+.2f}" if values else "n/a"
         print(f"  {name:<38} {len(values):>5} pairs, median log10 LR {median}")
     print(
-        f"  audit chain intact={verification.is_intact} over "
+        f"  audit entries consistent={verification.is_intact} over "
         f"{verification.n_entries} entries",
         flush=True,
     )

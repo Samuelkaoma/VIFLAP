@@ -13,7 +13,15 @@ direction.
 from viflap.interfaces.api.app import create_app
 from viflap.interfaces.api.dependencies import (
     ApplicationContainer,
+    Deployment,
     HeaderPrincipalResolver,
 )
+from viflap.interfaces.api.identity import SignedIdentityResolver
 
-__all__ = ["ApplicationContainer", "HeaderPrincipalResolver", "create_app"]
+__all__ = [
+    "ApplicationContainer",
+    "Deployment",
+    "HeaderPrincipalResolver",
+    "SignedIdentityResolver",
+    "create_app",
+]

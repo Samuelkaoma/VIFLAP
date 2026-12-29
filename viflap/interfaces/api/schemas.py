@@ -30,31 +30,24 @@ __all__ = [
     "AuditEntryResponse",
     "AuditVerificationResponse",
     "ComparisonResponse",
+    "DeclinedCandidateResponse",
+    "DemonstrationIdentityResponse",
+    "DemonstrationResponse",
     "ErrorResponse",
+    "HealthResponse",
     "IngestRequest",
     "IngestResponse",
     "PriorContext",
     "SearchRequestBody",
     "SearchResponse",
+    "SessionResponse",
+    "SignInResponse",
     "StreamContribution",
 ]
 
 
 class _Base(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-
-
-class ErrorResponse(_Base):
-    """A refusal, with enough context to act on it."""
-
-    error_type: str
-    message: str
-    context: dict[str, Any] = Field(default_factory=dict)
-    remedy: str = ""
-    """What the caller should do differently. Governance refusals are the
-    common case and are usually actionable — obtain a case reference, use a
-    principal with the right authority — so saying so turns a rejection into
-    instruction rather than an obstacle to route around."""
 
 
 class PriorContext(_Base):
@@ -85,6 +78,22 @@ class StreamContribution(_Base):
     absence_reason: str | None = None
     absence_detail: str | None = None
     diagnostics: dict[str, float] = Field(default_factory=dict)
+
+
+class ErrorResponse(_Base):
+    """A refusal, with enough context to act on it."""
+
+    error_type: str
+    message: str
+    context: dict[str, Any] = Field(default_factory=dict)
+    remedy: str = ""
+    """What the caller should do differently. Governance refusals are the
+    common case and are usually actionable — obtain a case reference, use a
+    principal with the right authority — so saying so turns a rejection into
+    instruction rather than an obstacle to route around."""
+
+    streams: list[StreamContribution] = Field(default_factory=list)
+    """Why each stream had nothing to say, where a comparison was declined."""
 
 
 class ComparisonResponse(_Base):
@@ -155,6 +164,14 @@ class SearchRequestBody(_Base):
     restriction_justification: str = ""
 
 
+class DeclinedCandidateResponse(_Base):
+    """A candidate that could not be compared. Not one that was ruled out."""
+
+    incident_id: str
+    reason: str
+    streams: list[StreamContribution]
+
+
 class SearchResponse(_Base):
     """Ranked candidates, with the search context that makes them readable."""
 
@@ -162,10 +179,15 @@ class SearchResponse(_Base):
     case_reference: str
     results: list[ComparisonResponse]
 
+    n_candidates_considered: int
     n_candidates_compared: int
     n_declined: int
     """Candidates that could not be compared. They have *not* been excluded on
     the evidence, and a client that omits this number implies they were."""
+
+    declined: list[DeclinedCandidateResponse]
+    """The declined candidates with their reasons, up to the number of results
+    asked for. ``n_declined`` is always the full count."""
 
     prior: PriorContext
     mandatory_caveat: str
@@ -198,7 +220,12 @@ class IngestResponse(_Base):
 class AuditEntryResponse(_Base):
     """One audit entry."""
 
+    sequence: int | None
+    """Position in the log. Pass it as ``before`` to read the page that follows."""
+
     timestamp: str
+    """Empty for an entry that could not be read."""
+
     actor_id: str
     actor_roles: list[str]
     action: str
@@ -211,6 +238,60 @@ class AuditVerificationResponse(_Base):
     """The result of verifying the audit chain."""
 
     is_intact: bool
+    """Whether the entries are consistent. Not whether they are original: whoever can
+    write the log and its recorded head can rebuild both."""
+
     n_entries: int
     first_broken_index: int | None = None
     detail: str
+    end_checked: bool
+    """Whether the end of the log was checked against a separately kept record.
+    Without that, a log cut at the end or rebuilt from the start goes unnoticed. False
+    too if the log goes on, or once went on, past what that record names."""
+
+
+class SessionResponse(_Base):
+    """Who the service believes is calling."""
+
+    actor_id: str
+    roles: list[str]
+    authorities: list[str]
+
+
+class DemonstrationIdentityResponse(_Base):
+    identifier: str
+    role: str
+    description: str
+
+
+class DemonstrationResponse(_Base):
+    """What a visitor needs to try the demonstration."""
+
+    notice: str
+    identities: list[DemonstrationIdentityResponse]
+    example_case_reference: str
+    example_incidents: list[str]
+
+
+class SignInResponse(_Base):
+    token: str
+    actor_id: str
+    role: str
+    expires_at: str
+
+
+class HealthResponse(_Base):
+    """The facts an operator needs before trusting a deployment."""
+
+    status: Literal["ok"]
+    mode: str
+    notice: str
+    enrolled_incidents: int | None
+    """Given only to a caller who is signed in, like ``audit_entries``."""
+
+    audit_chain_intact: bool
+    """Whether the trail is consistent, which does not show that it is original."""
+
+    audit_entries: int | None
+    audit_checked_at: str
+    case_reference_format: str

@@ -180,8 +180,8 @@ def reliability_plot(
 
     limit = float(
         max(
-            np.abs(reported_log10).max(initial=1.0),
-            np.abs(optimal_log10).max(initial=1.0),
+            np.max(np.abs(reported_log10), initial=1.0),
+            np.max(np.abs(optimal_log10), initial=1.0),
         )
     )
     axes.plot(

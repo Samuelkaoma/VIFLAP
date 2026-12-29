@@ -12,6 +12,10 @@ instruction for avoiding them.
 
 ---
 
+**"Supported" below means the H1 threshold was met on a LibriSpeech proxy.** The
+proposal states H1 about AMR-NB telephony in the target language population, and
+that has not been tested. See the note at the top of `H1-acoustic-results.md`.
+
 ## 1. Get your bearings (do this first, in order)
 
 ```bash
@@ -388,14 +392,10 @@ re-deriving. Each is measured, and several are negative results.
 
 ## 5. Open work, in priority order
 
-1. **Put §22, §25 and §26 on one evaluation set.** Each is internally paired —
-   §22 at 306 speakers, §26 at 562 — but they sit on **two** evaluation sets, so
-   the 0.343 → 0.033 progression is four models on two sets rather than four
-   comparable measurements. **The threading is done** — `split_by_speaker`
-   defaults to the reserved list, so every script gets it without a flag — and
-   what remains is running the chain in §3. Everything computed after it is
-   comparable to everything else computed after it, forever; nothing before it
-   is.
+1. ~~**Put the two extractors on one evaluation set.**~~ **Done, as §27.** §3 says
+   the chain is complete and this item still called it open. §§22, 25 and 26
+   stay on their own sets and are the historical record. Everything computed
+   under the pinned split is comparable; nothing before it is.
 
 2. ~~**Reserve a fixed evaluation set before any further corpus growth.**~~
    **Done.** `viflap/evaluation/reserved.py` names 100 speakers and
@@ -441,7 +441,9 @@ re-deriving. Each is measured, and several are negative results.
 
 4. **Measure how often the validity gate correctly EXCLUDES a spoof.** §24
    measured admission on genuine speech only — 71 of 80 — and named this as the
-   missing half. **The mechanism is built and tested; the measurement has not
+   missing half. (Those 80 recordings were not checked against the detector's
+   training speakers. A run of `serve_trained` on speakers it had not heard admitted
+   6 of 24. Re-measure admission on unseen speakers first.) **The mechanism is built and tested; the measurement has not
    been run.** `scripts/synthetic_acoustic.py --spoof all` replaces every
    recording with a spoofed version of itself *before* the channel and reports
    the gate's verdicts per family beside the genuine arm. Write to a **new**
@@ -479,8 +481,8 @@ Everything in this document so far is **H1**. The proposal states seven
 hypotheses and `viflap/evaluation/hypotheses.py` implements six of them as
 decision rules — H1 to H5 and H7; **there is no H6 anywhere in the code**, and
 whether that is a renumbering or an omission has not been checked against the
-proposal. The README's summary line is the honest one: one hypothesis has been
-tested on real speech.
+proposal. (It is an omission: the proposal states H6, the controlled study of the
+interface.) No hypothesis has been tested as stated. H1 has been tested on a proxy.
 
 Surveyed this session by reading the decision rules rather than guessing at
 them. Two are reachable and three are not.
@@ -528,7 +530,7 @@ the right precedent for both the structure and the caveat.
   calibrated independence, and by more on a strong marginal — stands on its own
   terms. A real H5 needs real behavioural and transactional data.
 
-So the realistic ceiling without new data is **three of six measured**: H1 done,
+So the realistic ceiling without new data is **three of six measured**: H1 on a proxy,
 H7 measured and probably falsified, H2 measured under electronic disguise. That
 is worth stating plainly rather than discovering three sessions from now.
 

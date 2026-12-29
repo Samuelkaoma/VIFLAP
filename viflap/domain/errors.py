@@ -24,6 +24,8 @@ __all__ = [
     "DomainError",
     "EntityNotFoundError",
     "GovernanceViolation",
+    "IdentityNotVerified",
+    "IncidentOutsideCase",
     "InsufficientDataError",
     "InvalidEvidenceError",
     "MetricInvariantError",
@@ -55,6 +57,12 @@ class ViflapError(Exception):
         super().__init__(message)
         self.message = message
         self.context: dict[str, Any] = dict(context)
+        self.audited = False
+        """Set once the refusal has its audit entry, so that the boundary that
+        records every other refusal does not record this one a second time."""
+        self.verified_actor = ""
+        """Who was refused, where their name had been verified and what was refused
+        was the rest of their identity. Kept for the audit trail."""
 
     def __str__(self) -> str:  # pragma: no cover - trivial
         if not self.context:
@@ -112,6 +120,14 @@ class GovernanceViolation(ViflapError):
 
 class CaseBindingViolation(GovernanceViolation):
     """An operation was attempted without a valid, well-formed case reference."""
+
+
+class IncidentOutsideCase(CaseBindingViolation):
+    """An operation did not start from an incident filed under the case it names."""
+
+
+class IdentityNotVerified(GovernanceViolation):
+    """The caller's identity could not be established, so nothing was attempted."""
 
 
 class AuthorityViolation(GovernanceViolation):

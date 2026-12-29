@@ -16,32 +16,14 @@
  */
 
 import { assertPermitted } from '../safety/language';
-import type {
-  Analyst,
-  ApiError,
-  ComparisonResult,
-  HealthStatus,
-  SearchResults,
-} from './types';
+import { requestJson } from './request';
+import type { Analyst, ComparisonResult, HealthStatus, SearchResults } from './types';
 
-export class ApiRefusal extends Error {
-  constructor(
-    readonly status: number,
-    readonly detail: ApiError,
-  ) {
-    super(detail.message);
-    this.name = 'ApiRefusal';
-  }
+export { ApiRefusal } from './request';
 
-  /** Whether this refusal is a governance constraint rather than a fault. */
-  get isGovernance(): boolean {
-    return this.status === 403;
-  }
-
-  /** Whether the system declined because the data could not support an answer. */
-  get isDeclined(): boolean {
-    return this.status === 422;
-  }
+export interface Restriction {
+  population: number;
+  justification: string;
 }
 
 export class ViflapClient {
@@ -60,6 +42,11 @@ export class ViflapClient {
      * no request the application makes can succeed.
      */
     private readonly fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
+    /**
+     * The signed identity. The analyst headers are only a claim, and a service
+     * that verifies identities ignores them.
+     */
+    private readonly token?: string,
   ) {
     if (!caseReference.trim()) {
       throw new Error(
@@ -75,32 +62,15 @@ export class ViflapClient {
       'X-Analyst-Id': this.analyst.id,
       'X-Analyst-Roles': this.analyst.roles.join(','),
       'X-Case-Reference': this.caseReference,
+      ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
     };
   }
 
-  private async request<T>(path: string, init?: RequestInit): Promise<T> {
-    const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+  private request<T>(path: string, init?: RequestInit): Promise<T> {
+    return requestJson<T>(this.fetchImpl, `${this.baseUrl}${path}`, {
       ...init,
-      headers: { ...this.headers(), ...(init?.headers ?? {}) },
+      headers: { ...this.headers(), ...((init?.headers as Record<string, string>) ?? {}) },
     });
-
-    // `unknown`, not the `any` that `Response.json()` yields. The value is
-    // whatever crossed the network, and typing it as `any` would let it be
-    // destructured as a result without anything having checked that it is one —
-    // including the `prior` the types exist to guarantee is present.
-    const body: unknown = await response.json().catch(() => null);
-    if (!response.ok) {
-      throw new ApiRefusal(
-        response.status,
-        (body as ApiError) ?? {
-          error_type: 'TransportError',
-          message: `The service returned ${response.status}.`,
-          context: {},
-          remedy: '',
-        },
-      );
-    }
-    return body as T;
   }
 
   async health(): Promise<HealthStatus> {
@@ -110,7 +80,8 @@ export class ViflapClient {
   async compare(
     incidentA: string,
     incidentB: string,
-    restriction?: { population: number; justification: string },
+    restriction?: Restriction,
+    signal?: AbortSignal,
   ): Promise<ComparisonResult> {
     const params = new URLSearchParams({
       incident_a: incidentA,
@@ -122,7 +93,7 @@ export class ViflapClient {
     }
     const result = await this.request<ComparisonResult>(
       `/api/v1/comparisons?${params.toString()}`,
-      { method: 'POST' },
+      { method: 'POST', signal },
     );
     return this.checkLanguage(result);
   }
@@ -130,10 +101,12 @@ export class ViflapClient {
   async search(
     probeIncidentId: string,
     maxResults = 25,
-    restriction?: { population: number; justification: string },
+    restriction?: Restriction,
+    signal?: AbortSignal,
   ): Promise<SearchResults> {
     const results = await this.request<SearchResults>('/api/v1/searches', {
       method: 'POST',
+      signal,
       body: JSON.stringify({
         probe_incident_id: probeIncidentId,
         case_reference: this.caseReference,
@@ -160,6 +133,9 @@ export class ViflapClient {
     result.caveats.forEach((caveat, index) =>
       assertPermitted(caveat, `api.comparison.caveat[${index}]`),
     );
+    // The card shows this too. Refused here, it becomes a message; refused while
+    // drawing, it would take the whole page with it.
+    assertPermitted(result.prior?.justification ?? '', 'api.comparison.prior');
     return result;
   }
 }

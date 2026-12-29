@@ -104,7 +104,14 @@ describe('number formatting', () => {
   });
 
   it('renders prior odds in the form investigators reason in', () => {
-    expect(formatPriorOdds(-Math.log(99999))).toBe('1 in 99,999');
+    // Odds of 1 : 99,999 are a probability of 1 in 100,000.
+    expect(formatPriorOdds(-Math.log(99999))).toBe('1 in 100,000');
     expect(formatPriorOdds(0)).toBe('1.00 : 1');
+  });
+
+  it('states "1 in N" as the probability the odds imply', () => {
+    // 1 : 2 is one chance in three (33%), not one in two (50%).
+    expect(formatPriorOdds(Math.log(1 / 2))).toBe('1 in 3');
+    expect(formatPriorOdds(Math.log(1 / 9))).toBe('1 in 10');
   });
 });

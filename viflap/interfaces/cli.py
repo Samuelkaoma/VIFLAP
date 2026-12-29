@@ -32,32 +32,51 @@ def _verify_audit(arguments: argparse.Namespace) -> int:
     SHA-256 and the canonical serialisation — which the output of this command
     documents well enough to write.
     """
-    from viflap.infrastructure.audit import FileAuditLog
+    from viflap.infrastructure.audit import default_head_path, verify_log
 
     path = Path(arguments.path)
-    if not path.exists():
+    if not path.exists() and not (arguments.head or default_head_path(path).exists()):
         print(f"No audit log at {path}", file=sys.stderr)
         return 2
 
-    verification = FileAuditLog(path).verify()
+    head = Path(arguments.head) if arguments.head else None
+    verification = verify_log(path, head)
     report = {
         "path": str(path),
         "intact": verification.is_intact,
         "entries": verification.n_entries,
         "first_broken_index": verification.first_broken_index,
+        "end_checked": verification.end_checked,
         "detail": verification.detail,
     }
     print(json.dumps(report, indent=2))
 
     if not verification.is_intact:
+        extent = (
+            f"The entries before index {verification.first_broken_index} are "
+            f"consistent with each other, but this check cannot show that they are "
+            f"original: whoever can write the file can rebuild them."
+            if verification.first_broken_index
+            else "This check supports nothing in it."
+        )
         print(
-            "\nThe chain does not verify. Entries before index "
-            f"{verification.first_broken_index} remain trustworthy; entries from "
-            f"that point on cannot be relied upon. This is a matter for "
+            f"\nThe log does not verify. {extent} This is a matter for "
             f"investigation, not for re-running the command.",
             file=sys.stderr,
         )
         return 1
+    # Said for a pass as well. "intact" is what a hurried reader takes away, and a
+    # rebuilt log is intact in that sense.
+    limit = (
+        "whoever can write the log and its head file can rebuild both."
+        if verification.end_checked
+        else "nothing separate confirms where the log ends, and whoever can write the "
+        "log could have added or rebuilt entries. The detail above says which."
+    )
+    print(
+        f"\nThe entries are consistent. That does not show they are original: {limit}",
+        file=sys.stderr,
+    )
     return 0
 
 
@@ -143,6 +162,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     verify = subparsers.add_parser("verify-audit", help="verify an audit log's hash chain")
     verify.add_argument("path", help="path to the audit log")
+    verify.add_argument(
+        "--head",
+        help="the recorded head to compare the end with (default: beside the log)",
+    )
     verify.set_defaults(handler=_verify_audit)
 
     describe = subparsers.add_parser(

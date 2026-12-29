@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.conftest import AdmittingAssessor
 from viflap.analysis.calibration.calibrators import LogisticCalibrator
 from viflap.analysis.fusion.base import FusionObservation, FusionTrainingSet
 from viflap.analysis.fusion.models import GaussianLatentFusion
@@ -68,8 +69,10 @@ def _fusion() -> FittedFusionProvider:
             for stream in STREAMS
         }
         observations.append(FusionObservation(values, same, group_id="g"))
-    return FittedFusionProvider(
-        GaussianLatentFusion().fit(FusionTrainingSet(observations)),
+    training = FusionTrainingSet(observations)
+    return FittedFusionProvider.from_training(
+        GaussianLatentFusion().fit(training),
+        training,
         stream_spreads=dict.fromkeys(STREAMS, 0.8),
     )
 
@@ -83,7 +86,7 @@ def client(tmp_path: Path, clock) -> TestClient:
         SignatureComparator(stream, _calibrator(50 + index), f"sig-{stream.value}", 0.8)
         for index, stream in enumerate(STREAMS)
     ]
-    compare = CompareIncidents(comparators, _fusion(), audit, clock)
+    compare = CompareIncidents(comparators, _fusion(), audit, clock, unit_of_work.incidents)
     search = SearchDatabase(
         compare, unit_of_work.incidents, unit_of_work.evidence, audit, clock
     )
@@ -95,6 +98,7 @@ def client(tmp_path: Path, clock) -> TestClient:
         unit_of_work=unit_of_work,
         audit=audit,
         clock=clock,
+        validity_assessor=AdmittingAssessor(),
     )
 
     officer = Principal("enrol-1", frozenset({AnalystRole.ENROLMENT_OFFICER}))
@@ -109,6 +113,9 @@ def client(tmp_path: Path, clock) -> TestClient:
                     ).IncidentId(f"ZP-2025-{actor:02d}{repetition:03d}"),
                     case_reference=case,
                     submitted_by=officer,
+                    audio=np.zeros(8),
+                    sample_rate=8000,
+                    recording_id=f"REC-{actor}-{repetition}",
                     metadata={
                         "signatures": [
                             float(actor * 3.0 + gen.normal(0.0, 0.3)) for _ in STREAMS
@@ -137,7 +144,7 @@ CASE = {"X-Case-Reference": "ZP-2025-01847"}
 
 class TestHealth:
     def test_reports_the_facts_needed_to_trust_the_deployment(self, client) -> None:
-        body = client.get("/health").json()
+        body = client.get("/health", headers=INVESTIGATOR).json()
         assert body["status"] == "ok"
         assert body["enrolled_incidents"] == 9
         assert body["audit_chain_intact"] is True
@@ -209,6 +216,39 @@ class TestComparisonResponse:
         )
         assert response.status_code == 200, response.text
         return response.json()
+
+    @pytest.mark.parametrize("actor", [0, 1])
+    def test_the_order_of_the_two_incidents_changes_nothing(self, client, actor) -> None:
+        """Asked for as (B, A), a pair used to become (A, A): an incident compared
+        with itself, which looks like very strong evidence."""
+
+        def compare(first: str, second: str) -> dict:
+            response = client.post(
+                "/api/v1/comparisons",
+                headers={**INVESTIGATOR, **CASE},
+                params={"incident_a": first, "incident_b": second},
+            )
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        lower, higher = "ZP-2025-00000", f"ZP-2025-0{actor}001"
+        forward, backward = compare(lower, higher), compare(higher, lower)
+        for answer in (forward, backward):
+            assert (answer["incident_a"], answer["incident_b"]) == (lower, higher)
+        assert backward["fused_log10_lr"] == pytest.approx(forward["fused_log10_lr"])
+
+    def test_a_search_names_every_candidate_it_ranks(self, client) -> None:
+        probe = "ZP-2025-01001"
+        body = client.post(
+            "/api/v1/searches",
+            headers=INVESTIGATOR,
+            json={"probe_incident_id": probe, "case_reference": "ZP-2025-01847"},
+        ).json()
+        assert body["results"]
+        assert all(probe in (r["incident_a"], r["incident_b"]) for r in body["results"])
+        named = [{r["incident_a"], r["incident_b"]} - {probe} for r in body["results"]]
+        assert all(len(other) == 1 for other in named)
+        assert len({min(other) for other in named}) == len(named)
 
     def test_a_likelihood_ratio_never_appears_without_its_prior(self, comparison) -> None:
         """The schema has no shape that omits it."""

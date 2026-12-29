@@ -7,7 +7,8 @@ enforced as control flow rather than as documentation:
    returned — before the evidence is touched. An unauthorised query must not
    even cause an evidence read, because the read itself is a disclosure.
 2. **The validity gate runs before the acoustic stream is consulted**, and its
-   verdict removes that stream rather than reducing it.
+   verdict removes that stream rather than reducing it. It fails closed: a
+   recording nobody has checked is withheld, not admitted.
 3. **Streams that produce nothing are recorded as absent, with a reason.** They
    are never given a likelihood ratio of one.
 4. **A prior is required.** There is no code path producing a result without
@@ -24,18 +25,22 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from viflap.application.case_binding import require_start_within_case
 from viflap.application.ports import (
     AuditRecord,
     AuditSink,
     Clock,
     EvidenceBundle,
     FusionProvider,
+    IncidentRepository,
     StreamComparator,
 )
 from viflap.domain.errors import (
+    IncidentOutsideCase,
     InsufficientDataError,
     ModelNotTrainedError,
     StreamUnavailableError,
+    ViflapError,
 )
 from viflap.domain.evidence import (
     AbsenceReason,
@@ -43,6 +48,7 @@ from viflap.domain.evidence import (
     StreamAbsent,
     StreamEvidence,
     StreamOutcome,
+    ValidityVerdict,
 )
 from viflap.domain.governance import Authority, Principal
 from viflap.domain.hypotheses import PosteriorAssessment, PriorOdds
@@ -54,7 +60,22 @@ from viflap.domain.linkage import (
 )
 from viflap.domain.values import LogLikelihoodRatio, UncertaintyInterval
 
-__all__ = ["CompareIncidents", "ComparisonRequest"]
+__all__ = ["CompareIncidents", "ComparisonRequest", "NoContributingStreamError"]
+
+
+class NoContributingStreamError(InsufficientDataError):
+    """No stream had evidence for this pair.
+
+    Carries each stream's own reason. Without them the reader learns only that
+    the system declined, and cannot tell an unfitted model from an excluded
+    recording.
+    """
+
+    def __init__(
+        self, message: str, outcomes: Mapping[EvidenceStream, StreamOutcome]
+    ) -> None:
+        super().__init__(message, absent=sorted(stream.value for stream in outcomes))
+        self.outcomes = dict(outcomes)
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +103,7 @@ class CompareIncidents:
         fusion: FusionProvider,
         audit: AuditSink,
         clock: Clock,
+        incidents: IncidentRepository,
     ) -> None:
         if not comparators:
             raise ValueError("at least one stream comparator is required")
@@ -99,6 +121,7 @@ class CompareIncidents:
         self._fusion = fusion
         self._audit = audit
         self._clock = clock
+        self._incidents = incidents
 
     @property
     def registered_streams(self) -> tuple[EvidenceStream, ...]:
@@ -117,6 +140,8 @@ class CompareIncidents:
         AuthorityViolation
             If the principal may not run queries. Raised before any evidence is
             read.
+        IncidentOutsideCase
+            If neither incident was filed under the case that authorises the pair.
         InsufficientDataError
             If no stream produced evidence. The system declines rather than
             returning a neutral result, because a neutral result is
@@ -124,12 +149,25 @@ class CompareIncidents:
             not that.
         """
         request.requested_by.require(Authority.QUERY)
+        pair = request.pair
+        try:
+            require_start_within_case(
+                self._incidents, pair.authorised_by, pair.first, pair.second
+            )
+        except IncidentOutsideCase as exc:
+            self._record(
+                request, outcome="refused: neither incident is of this case", extra={}
+            )
+            exc.audited = True
+            raise
 
         try:
             outcomes = self._collect_outcomes(first, second)
             result = self._fuse(request, outcomes, first, second)
         except Exception as exc:
             self._record(request, outcome=f"failed: {type(exc).__name__}", extra={})
+            if isinstance(exc, ViflapError):
+                exc.audited = True
             raise
 
         self._record(
@@ -171,6 +209,11 @@ class CompareIncidents:
                 )
                 continue
 
+            unchecked = self._unassessed_absence(stream, first, second)
+            if unchecked is not None:
+                outcomes[stream] = unchecked
+                continue
+
             try:
                 outcomes[stream] = comparator.compare(first, second)
             except InsufficientDataError as exc:
@@ -196,33 +239,66 @@ class CompareIncidents:
         first: EvidenceBundle,
         second: EvidenceBundle,
     ) -> StreamAbsent | None:
-        """Exclude a gated stream when either recording fails the validity gate.
+        """Withhold a gated stream when either recording fails the validity gate.
 
         Either, not both. If one of the two recordings is synthetic there is no
         pair of human vocal tracts to compare, so the acoustic evidence for the
         *pair* is void regardless of the other recording's provenance.
+
+        "Judged synthetic" and "could not decide" both withhold the stream and
+        are reported apart, because only the first is a finding. An exclusion on
+        either recording is reported ahead of an undecided one.
         """
         if not stream.is_gated_by_validity:
             return None
 
-        for bundle in (first, second):
-            assessment = bundle.validity
-            if assessment is None:
-                continue
-            if not assessment.verdict.permits_acoustic_evidence:
+        assessments = [b.validity for b in (first, second) if b.validity is not None]
+        for assessment in assessments:
+            if assessment.verdict is ValidityVerdict.EXCLUDED:
                 return StreamAbsent(
                     stream=stream,
                     reason=AbsenceReason.EXCLUDED_BY_VALIDITY_GATE,
                     detail=(
-                        f"Recording {assessment.recording_id} was not admitted by "
-                        f"the validity gate (verdict: "
-                        f"{assessment.verdict.value}). Acoustic evidence was "
-                        f"removed from fusion rather than down-weighted, because "
-                        f"a recording that is not human speech carries no "
-                        f"information about a human speaker."
+                        f"The detector judged recording {assessment.recording_id} "
+                        f"synthetic or voice-converted. Such a recording carries "
+                        f"no information about a human speaker, so acoustic "
+                        f"evidence was removed rather than down-weighted. The "
+                        f"detector can be wrong."
+                    ),
+                )
+        for assessment in assessments:
+            if not assessment.verdict.permits_acoustic_evidence:
+                return StreamAbsent(
+                    stream=stream,
+                    reason=AbsenceReason.VALIDITY_UNDETERMINED,
+                    detail=(
+                        f"The synthetic-speech check could not decide whether "
+                        f"recording {assessment.recording_id} is genuine. Acoustic "
+                        f"evidence is withheld until a person has assessed it. "
+                        f"This is not a finding that the recording is synthetic."
                     ),
                 )
         return None
+
+    @staticmethod
+    def _unassessed_absence(
+        stream: EvidenceStream, first: EvidenceBundle, second: EvidenceBundle
+    ) -> StreamAbsent | None:
+        """Withhold a gated stream when a recording was never checked at all."""
+        if not stream.is_gated_by_validity:
+            return None
+        unchecked = [b.incident_id.value for b in (first, second) if b.validity is None]
+        if not unchecked:
+            return None
+        return StreamAbsent(
+            stream=stream,
+            reason=AbsenceReason.VALIDITY_NOT_ASSESSED,
+            detail=(
+                f"No synthetic-speech check has been run on the recording for "
+                f"{' or '.join(unchecked)}, so its acoustic evidence is not used. "
+                f"This is not a finding that the recording is synthetic."
+            ),
+        )
 
     @staticmethod
     def _describe_missing(
@@ -251,11 +327,11 @@ class CompareIncidents:
         }
 
         if not contributing:
-            raise InsufficientDataError(
+            raise NoContributingStreamError(
                 "no evidence stream produced a result for this pair; the system "
                 "declines rather than reporting a neutral likelihood ratio, "
                 "which would be indistinguishable from a finding of no support",
-                absent=sorted(stream.value for stream in outcomes),
+                outcomes,
             )
 
         log_lrs = {
@@ -263,7 +339,6 @@ class CompareIncidents:
         }
         pattern = frozenset(log_lrs)
 
-        notes: list[str] = []
         if not self._fusion.supports_pattern(pattern):
             raise InsufficientDataError(
                 "the fusion model has no fitted handling for this combination of "
@@ -271,6 +346,7 @@ class CompareIncidents:
                 pattern=sorted(stream.value for stream in pattern),
             )
 
+        notes = list(self._fusion.notes_for(log_lrs))
         fused_value = self._fusion.fuse(log_lrs)
         fused = LogLikelihoodRatio(fused_value)
 
@@ -282,9 +358,12 @@ class CompareIncidents:
         overstatement: OverstatementEstimate | None = None
         method = FusionMethod.LINEAR_LOGISTIC
         if len(log_lrs) > 1:
+            # Both sides before the empirical bounds. Comparing an unbounded sum
+            # with a bounded value would report the clip as though the
+            # independence assumption had caused it.
             overstatement = OverstatementEstimate(
                 naive_log_lr=LogLikelihoodRatio(self._fusion.fuse_naive(log_lrs)),
-                corrected_log_lr=fused,
+                corrected_log_lr=LogLikelihoodRatio(self._fusion.fuse_unbounded(log_lrs)),
             )
 
         posterior = PosteriorAssessment.from_evidence(request.prior, fused, uncertainty)

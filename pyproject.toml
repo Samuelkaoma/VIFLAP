@@ -68,7 +68,9 @@ dev = [
     "pytest>=8.0",
     "pytest-cov>=4.1",
     "hypothesis>=6.98",
+    # Starlette's test client: newer releases want httpx2, older ones httpx.
     "httpx>=0.27",
+    "httpx2>=2.0",
     "ruff>=0.4",
     "mypy>=1.9",
     # The harness tests import scripts/, which decodes corpus audio.
@@ -199,8 +201,10 @@ plugins = []
 
 [[tool.mypy.overrides]]
 # speechbrain ships no py.typed marker. It is reached from exactly one module,
-# viflap/infrastructure/neural_extractor.py, and only through two calls.
-module = ["scipy.*", "matplotlib.*", "hypothesis.*", "speechbrain.*"]
+# viflap/infrastructure/neural_extractor.py, and only through two calls. torch is
+# reached from the same place and belongs to the optional ``neural`` extra. Where it
+# is installed its own types are still used.
+module = ["scipy.*", "matplotlib.*", "hypothesis.*", "speechbrain.*", "torch.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

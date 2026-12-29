@@ -68,3 +68,19 @@ jobs:
         run: npm test
       - name: Build
         run: npm run build
+
+  # The image once built and could not start. Building it proves little, so this
+  # runs it and completes the README's walkthrough.
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: docker build -t viflap:ci .
+      - name: Start
+        run: docker run -d --name viflap --read-only --tmpfs /tmp -p 127.0.0.1:8000:8000 viflap:ci
+      - name: Search
+        run: python3 scripts/smoke_search.py http://127.0.0.1:8000
+      - name: Logs
+        if: failure()
+        run: docker logs viflap
