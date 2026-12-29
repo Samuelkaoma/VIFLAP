@@ -255,4 +255,6 @@ class FittedFusionProvider:
                 covariance[i, j] = covariance[j, i] = float(np.clip(rho, -0.95, 0.95))
 
         covariance = covariance * np.outer(spreads, spreads)
-        return covariance + np.eye(size) * 1e-9
+        # Named, because some NumPy releases type this sum as Any.
+        conditioned: np.ndarray = covariance + np.eye(size) * 1e-9
+        return conditioned
